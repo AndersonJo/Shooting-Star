@@ -4525,6 +4525,65 @@ document.addEventListener('drop', (e) => {
   if (k === 'files') openDropped([...e.dataTransfer.files], paths, [...(e.dataTransfer.items || [])].map((it) => it.webkitGetAsEntry?.() || null));   // 항목 정보는 drop 처리 중에만 읽을 수 있다
   else openDroppedUrl(e.dataTransfer.getData('text/uri-list'), e.dataTransfer.getData('text/html'));
 });
+// 트리에 놓으면 '열기' 대신 그 폴더로 올린다: 폴더 행 위 → 그 폴더, 그 밖(파일 행·빈 곳) → 트리에서 고른 폴더 (파일을 골랐으면 그 파일의 폴더, 없으면 루트)
+// · 앱(macOS): 실제 경로로 복사 (폴더도 통째로) · 브라우저: 파일 내용을 올린다 (폴더는 안 됨). 이름이 겹치면 덮어쓰지 않고 '이름 2.jpg'
+const treeBox = $('#tree');
+let treeDropRow = null;
+function treeDropDir(e) { // → 워크스페이스 기준 폴더 경로 ('' = 루트)
+  const row = e.target.closest?.('#tree .row');
+  return row?.dataset.dir ? row.dataset.path : dirOfSel();
+}
+function treeDropMark(dir) {
+  const row = dir == null ? null : dir ? treeRows.get(dir) : null;
+  if (row === treeDropRow && treeBox.classList.contains('drop-into') === (dir != null)) return;
+  treeDropRow?.classList.remove('drop-target'); treeDropRow = row; row?.classList.add('drop-target');
+  treeBox.classList.toggle('drop-into', dir != null);
+  treeBox.dataset.dropTo = dir == null ? '' : '↓ ' + (dir || state.root.split('/').pop() || '/');
+}
+let treeDropT;
+treeBox.addEventListener('dragover', (e) => {
+  if (dragKind(e) !== 'files') return;
+  e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+  treeDropMark(treeDropDir(e)); clearTimeout(treeDropT); treeDropT = setTimeout(() => treeDropMark(null), 300);   // dragover 가 끊기면(트리 밖으로 나감) 표시를 지운다
+});
+treeBox.addEventListener('drop', (e) => {
+  if (dragKind(e) !== 'files') return;
+  e.preventDefault(); clearTimeout(treeDropT); treeDropMark(null);
+  const dir = treeDropDir(e), dest = dir ? state.root + '/' + dir : state.root;
+  const files = [...e.dataTransfer.files], paths = window.ssDragPaths; window.ssDragPaths = null;
+  const entries = [...(e.dataTransfer.items || [])].map((it) => it.webkitGetAsEntry?.() || null);
+  if (paths?.length && files.every((f) => paths.some((p) => p.split('/').pop() === f.name))) return transfer(paths, dest, false);   // 앱: 경로로 복사
+  treeUpload(files.filter((f, i) => !entries[i]?.isDirectory), dir, files.length);
+});
+async function treeUpload(files, dir, total) {
+  const skipped = total - files.length;
+  if (!files.length) return toast('폴더는 올릴 수 없습니다 (브라우저에서는 파일만 — 앱에서는 폴더도 됨)', 3500);
+  const size = files.reduce((a, f) => a + f.size, 0); let sent = 0, n = 0, ren = 0; const errs = [];
+  const where = dir || state.root.split('/').pop() || '/';
+  toast(`${where} 에 올리는 중… (${files.length}개${size > 5 * 1048576 ? ', ' + fmtSize(size) : ''})`, 60000);
+  for (const f of files) {
+    try {
+      const j = await new Promise((resolve, reject) => {
+        const x = new XMLHttpRequest();
+        x.open('POST', '/api/fs/put?path=' + encodeURIComponent(dir) + '&name=' + encodeURIComponent(f.name));
+        x.setRequestHeader('X-SS', '1'); x.setRequestHeader('X-SS-Root', encodeURIComponent(state.root));
+        x.setRequestHeader('Content-Type', 'application/octet-stream');
+        if (size > 5 * 1048576) x.upload.onprogress = (ev) => ev.lengthComputable && toast(`${where} 에 올리는 중… ${Math.floor(((sent + ev.loaded) / size) * 100)}%`, 60000);
+        x.onload = () => { let r = {}; try { r = JSON.parse(x.responseText); } catch {} x.status < 300 ? resolve(r) : reject(new Error(r.error || x.statusText)); };
+        x.onerror = () => reject(new Error('연결 끊김'));
+        x.send(f);
+      });
+      n++; if (j.renamed) ren++;
+    } catch (err) { errs.push(`${f.name}: ${err.message}`); }
+    sent += f.size;
+  }
+  toast([n ? `${n}개 올림 → ${where}` : '', ren ? `이름이 겹친 ${ren}개는 번호를 붙임` : '', skipped ? `폴더 ${skipped}개는 건너뜀` : '', errs.length ? `실패 ${errs.length}개 — ${errs[0]}` : ''].filter(Boolean).join(' · ') || '올린 것이 없습니다', errs.length || ren || skipped ? 4500 : 2200);
+  if (n) {
+    for (let d = dir; d; d = dirOf(d)) state.expanded.add(d);
+    persistTabs(); childrenCache.clear(); renderTree();
+    for (const t of state.tabs) if (t.kind === 'gallery' && t.g && (t.g.data?.path || t.dir) === (dir ? state.root + '/' + dir : state.root)) galLoad(t);
+  }
+}
 const pathKey = (abs) => (abs.startsWith(state.root + '/') ? abs.slice(state.root.length + 1) : '@ext' + abs);   // 워크스페이스 안이면 일반 경로
 function openImageList(keys) { // 첫 장을 탭으로. 여러 장이면 ←/→ 는 그 사이에서만
   if (keys.length === 1 && !isDrop(keys[0])) { const t0 = tabOf(keys[0]); if (t0) t0.list = null; return openFile(keys[0]); }   // 한 장: 같은 폴더의 이미지들 사이로 ←/→

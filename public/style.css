@@ -1270,3 +1270,8 @@ a.hv-a:hover { text-decoration: underline; }
 .bl-band { position: absolute; left: 0; right: 0; box-shadow: inset 0 1px 0 var(--bd); }
 .bl-band.alt { background: color-mix(in srgb, var(--bg3) 35%, transparent); }
 .bl-code { position: relative; margin: 0; padding: 0 16px; font: 13px var(--mono); font-size: calc(13px * var(--cz)); line-height: var(--blh); tab-size: 2; white-space: pre; color: var(--fg); background: transparent; }
+
+/* 트리에 파일 끌어놓기: 올라갈 폴더 표시 */
+#tree.drop-into { outline: 2px dashed var(--accent); outline-offset: -2px; position: relative; }
+#tree.drop-into::after { content: attr(data-drop-to); position: sticky; bottom: 6px; display: block; width: fit-content; max-width: calc(100% - 16px); margin: 6px auto 0; padding: 4px 10px; border-radius: 8px; background: var(--accent-bg); color: var(--fg); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; pointer-events: none; box-shadow: 0 3px 12px #0005; }
+#tree .row.drop-target { background: var(--accent-bg); box-shadow: inset 0 0 0 1px var(--accent); }

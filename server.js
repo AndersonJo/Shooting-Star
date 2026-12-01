@@ -1578,6 +1578,21 @@ async function api(req, res, url, root) {
       markDirty(root);
       return send(res, 200, r);
     }
+    case 'POST /api/fs/put': { // 브라우저에서 트리 폴더에 끌어놓은 파일: path = 폴더, name = 파일 이름. 덮어쓰지 않는다 (이름이 겹치면 '이름 2.jpg')
+      const dir = resolveSafe(root, p);
+      if (!(await fsp.stat(dir)).isDirectory()) throw httpError(400, 'not a directory');
+      const name = path.basename(String(url.searchParams.get('name') || '')).normalize('NFC').replace(/[\0/\\]/g, '-');
+      if (!name || name === '.' || name === '..') throw httpError(400, 'bad name');
+      const tmp = path.join(dir, `.ss-upload-${crypto.randomBytes(6).toString('hex')}`);
+      const { size } = await receiveTo(req, tmp, UPLOAD_MAX);
+      try {
+        const final = await freeName(dir, name, false);
+        await fsp.link(tmp, path.join(dir, final)).catch(async (e) => { if (e.code === 'EEXIST') throw e; await fsp.rename(tmp, path.join(dir, final)); });   // link: 그 사이 같은 이름이 생겨도 덮어쓰지 않는다
+        await fsp.unlink(tmp).catch(() => {});
+        markDirty(root);
+        return send(res, 200, { name: final, renamed: final !== name, size });
+      } catch (e) { await fsp.unlink(tmp).catch(() => {}); throw e; }
+    }
     case 'POST /api/fs/trash': { // 휴지통으로 옮긴다 (macOS ~/.Trash · 그 밖 ~/.local/share/Trash/files). 결과의 from/to 로 되돌릴 수 있다
       const { paths = [] } = JSON.parse((await readBody(req)) || '{}');
       if (!Array.isArray(paths) || !paths.length) throw httpError(400, 'bad request');
