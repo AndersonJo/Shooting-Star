@@ -385,7 +385,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         NSApp.mainMenu = main
     }
     var keyWV: WKWebView? { NSApp.keyWindow?.contentView as? WKWebView }
-    @objc func reloadPage() { keyWV?.reload() }
+    // 저장하지 않은 변경이 있으면 페이지가 먼저 저장하거나 묻는다 (ssReload). 페이지가 아직 준비되지 않았으면 그냥 새로고침
+    @objc func reloadPage() {
+        guard let wv = keyWV else { return }
+        wv.evaluateJavaScript("typeof ssReload === 'function' ? (ssReload(), true) : false") { r, _ in
+            if (r as? Bool) != true { wv.reload() }
+        }
+    }
 }
 
 let app = NSApplication.shared

@@ -6,7 +6,7 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const os = require('os');
-const { exec, execFile, spawn, spawnSync } = require('child_process');
+const { exec, execFile, execFileSync, spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
 // `ss run …`: 서버를 띄우지 않고 스크립트 레지스트리 CLI 로 동작 (run.js)
 // 끝낼 때 process.exit 를 바로 부르면 파이프로 나가는 출력이 64KB 에서 잘린다 (ss run log … | grep). stdout 을 다 내보낸 뒤에 끝낸다
@@ -63,7 +63,18 @@ function installKind() {
   if (fs.existsSync(path.join(__dirname, '.git'))) return { kind: 'git', dir: __dirname };
   return { kind: 'unknown' };
 }
-const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
+// BatchMode: 암호를 물으며 멈추지 않게. 사용자가 이미 정해 둔 ssh 명령(GIT_SSH_COMMAND, 전역 core.sshCommand — 계정별 키 등)은 그대로 쓰고 옵션만 덧붙인다
+// (repo 별 core.sshCommand 는 gitSshEnv(repo) 가 처리한다. 환경변수는 설정보다 우선하므로 그냥 'ssh' 로 덮으면 그 키가 무시된다)
+const sshCmd = (base) => (base || 'ssh') + ' -o BatchMode=yes';
+const globalSsh = (() => { try { return execFileSync('git', ['config', '--global', '--get', 'core.sshCommand'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim(); } catch { return ''; } })();
+const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: sshCmd(process.env.GIT_SSH_COMMAND || globalSsh) };
+const repoSsh = new Map();   // repo → 그 repo 의 core.sshCommand (10분 캐시)
+function gitSshEnv(repo, env) {
+  if (process.env.GIT_SSH_COMMAND) return env;
+  let c = repoSsh.get(repo);
+  if (!c || Date.now() - c.at > 600000) { let v = ''; try { v = execFileSync('git', ['-C', repo, 'config', '--get', 'core.sshCommand'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 3000 }).trim(); } catch {} c = { at: Date.now(), v }; repoSsh.set(repo, c); }
+  return c.v ? { ...env, GIT_SSH_COMMAND: sshCmd(c.v) } : env;
+}
 async function gitBehind(dir) { // 소스 설치: 원격보다 몇 커밋 뒤처졌는지 (아래의 gitStatus(repo) 와 이름이 같아 덮어써지던 것을 분리)
   try {
     await execP('git', ['-C', dir, 'fetch', '--quiet'], { env: GIT_ENV, timeout: 30000 });
@@ -942,7 +953,7 @@ async function searchFiles(root, o, signal) {
 
 // ───────── Git: 작업 폴더 안의 repo 들과 변경된 파일 ─────────
 const GIT_VIEW_ENV = { ...GIT_ENV, GIT_OPTIONAL_LOCKS: '0' };   // status 가 index.lock 을 잡아 사용자의 git 명령과 부딪히지 않게
-const git = (repo, args, opts = {}) => execP('git', ['-c', 'core.quotepath=off', '-C', repo, ...args], { env: GIT_VIEW_ENV, maxBuffer: 16 << 20, ...opts });
+const git = (repo, args, opts = {}) => execP('git', ['-c', 'core.quotepath=off', '-C', repo, ...args], { env: /^(push|pull|fetch|ls-remote)$/.test(args[0]) ? gitSshEnv(repo, GIT_VIEW_ENV) : GIT_VIEW_ENV, maxBuffer: 16 << 20, ...opts });   // 원격과 통신하는 명령만 repo 의 ssh 설정을 확인한다
 const gitMsg = (e) => ((e.stderr || '') + (e.stdout || '') || e.message).trim().split('\n').slice(-6).join('\n');
 
 // git 상태 캐시: 파일을 저장할 때마다 워크스페이스의 모든 repo 에 git status 를 돌리지 않도록, 감시 이벤트가 들어온 repo 만 다시 읽는다.
@@ -1617,6 +1628,11 @@ async function api(req, res, url, root) {
       const trash = process.platform === 'darwin' ? path.join(HOME, '.Trash') : path.join(HOME, '.local/share/Trash/files');
       await fsp.mkdir(trash, { recursive: true });
       const r = await fsTransfer(paths.map((x) => resolveSafe(root, String(x))), trash, true);
+      if (process.platform !== 'darwin' && process.platform !== 'win32') {   // FreeDesktop 휴지통: info/<이름>.trashinfo 가 있어야 파일 관리자에서 보이고 복원된다
+        const info = path.join(HOME, '.local/share/Trash/info'); await fsp.mkdir(info, { recursive: true }).catch(() => {});
+        const when = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 19);
+        for (const d of r.done || []) await fsp.writeFile(path.join(info, path.basename(d.to) + '.trashinfo'), `[Trash Info]\nPath=${d.from.split('/').map(encodeURIComponent).join('/')}\nDeletionDate=${when}\n`).catch(() => {});
+      }
       markDirty(root);
       return send(res, 200, r);
     }

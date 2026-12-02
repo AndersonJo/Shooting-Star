@@ -66,6 +66,9 @@ async function copy(text, label = '복사됨') {
 // 네이티브 prompt()/confirm() 은 화면을 멈춰서(앱에서는 NSAlert 모달) 그 전에 떠 있던 메뉴·툴팁이 지워지지 않고 남는다.
 // 그래서 페이지 안에 그리고 Promise 로 답을 돌려준다. 열려 있는 동안 키 입력은 맨 위 대화상자만 받는다 (단축키가 뒤에서 동작하지 않게).
 const dlgStack = [];
+// 전체화면 이미지 뷰어가 화면에서 떼어지면(탭 닫기 등) 우리가 켠 창 전체화면도 같이 끈다
+let fsOwner = null;
+const fsCheck = () => { if (fsOwner && !fsOwner.box.isConnected) { const f = fsOwner; fsOwner = null; try { f.exitFs(); } catch {} } };
 window.addEventListener('keydown', (e) => {
   const d = dlgStack[dlgStack.length - 1]; if (!d) return;
   e.stopPropagation();
@@ -409,8 +412,8 @@ $('#ts-input').onkeydown = (e) => {
   if (e.isComposing) return;   // 한글 조합 중에는 키를 가로채지 않는다
   const k = e.key.toLowerCase();
   if (e.key === 'Escape') { e.preventDefault(); endTreeSearch(true); }
-  else if (e.key === 'ArrowDown' || (e.ctrlKey && k === 'n')) { e.preventDefault(); tsGo(ts.idx + 1); }
-  else if (e.key === 'ArrowUp' || (e.ctrlKey && k === 'p')) { e.preventDefault(); tsGo(ts.idx - 1); }
+  else if (e.key === 'ArrowDown' || (e.ctrlKey && k === 'n')) { e.preventDefault(); e.stopPropagation(); tsGo(ts.idx + 1); }   // stopPropagation: Ctrl+P 가 전역 단축키(팔레트 열기)로 넘어가지 않게
+  else if (e.key === 'ArrowUp' || (e.ctrlKey && k === 'p')) { e.preventDefault(); e.stopPropagation(); tsGo(ts.idx - 1); }
   else if (e.key === 'Enter') {
     e.preventDefault(); const h = ts.hits[ts.idx]; endTreeSearch(true);
     if (h) { state.selected = h.p; if (h.dir) { state.expanded.add(h.p); persistTabs(); renderTree(); } else openFile(h.p); }
@@ -522,7 +525,18 @@ function beaconSave(t) { // 페이지를 닫는 중에도 전달되도록 keepal
 }
 window.addEventListener('blur', flushAll);
 document.addEventListener('visibilitychange', () => { if (document.hidden) flushAll(); });
+// 새로고침·작업 폴더 전환 전에: 저장할 수 있는 것은 저장하고, 남은 변경(자동 저장 끔·충돌 등)은 버릴지 묻는다.
+// 앱(WKWebView)은 beforeunload 확인창을 띄우지 않아서, 떠나기 전에 페이지 안에서 직접 묻는다.
+let leaving = false;
+async function leaveOk(what) {
+  await flushAll();
+  const d = state.tabs.filter(dirty);
+  if (d.length && !await uiConfirm(`저장하지 않은 변경이 있습니다 (탭 ${d.length}개)\n${d.slice(0, 5).map((t) => ' · ' + t.path).join('\n')}\n\n${what}`, { ok: '버리고 계속', danger: true })) return false;
+  leaving = true; setTimeout(() => { leaving = false; }, 3000); return true;
+}
+window.ssReload = async () => { if (await leaveOk('그래도 새로고침할까요?')) location.reload(); };   // 앱 메뉴의 새로고침(⌘R)이 부른다
 window.addEventListener('beforeunload', (e) => {
+  if (leaving) return;   // 이미 물어봤다
   const d = state.tabs.filter(dirty); if (!d.length) return;
   let unsafe = false;
   for (const t of d) { if (t.kind === 'image' || t.conflict || t.missing || !autoSaveSecs(t) || t.content.length > 40000) unsafe = true; else beaconSave(t); }
@@ -817,6 +831,7 @@ function viewTouch(t) {
 function renderContent() {
   const box = $('#content'); const t = cur();
   for (const x of state.tabs) if (x !== t) x.closeAc?.();
+  setTimeout(fsCheck, 0);
   viewSave(box); box._owner = t;
   if (t?.kind !== 'gallery') galUnwatch();   // 갤러리 폴더 감시는 보이는 동안만
   if (!t) { box.replaceChildren(EMPTY); return; }
@@ -1060,9 +1075,17 @@ function resolveRel(base, href) {
   return parts.join('/');
 }
 const MD_ID = 'user-content-';
+// 문서 안의 HTML 이 앱 화면을 건드리지 못하게: <style> 은 버리고, class 는 코드 언어 표시(language-*)만 남긴다
+// (문서에 <div class="dlg-bg"> 나 <style>#sidebar{display:none}</style> 가 있으면 앱 전체가 가려지거나 깨졌다)
+function mdSanitize(html) {
+  const tpl = document.createElement('template');
+  tpl.innerHTML = DOMPurify.sanitize(html, { USE_PROFILES: { html: true }, FORBID_TAGS: ['style'] });
+  tpl.content.querySelectorAll('[class]').forEach((n) => { const keep = [...n.classList].filter((c) => /^(language-|lang-)/.test(c)); if (keep.length) n.className = keep.join(' '); else n.removeAttribute('class'); });
+  return tpl.innerHTML;
+}
 function renderMarkdown(t, htmlOverride) { // htmlOverride: 이미 변환/정화된 HTML 조각(스마트 편집의 블록)
-  marked.setOptions({ gfm: true, breaks: false });
-  const html = htmlOverride ?? DOMPurify.sanitize(marked.parse(t.content), { USE_PROFILES: { html: true } });
+  marked.setOptions({ gfm: true, breaks: settings.mdBreaks !== false });   // 문단 안의 줄바꿈을 그대로 줄바꿈으로 (설정에서 끄면 표준 마크다운처럼 한 줄로 이어 붙임)
+  const html = htmlOverride ?? mdSanitize(marked.parse(t.content));
   const doc = el('div', { className: 'md' }); doc.innerHTML = html;
   const base = dirOf(t.path), atts = [];
   doc.querySelectorAll('img').forEach((img) => {
@@ -1492,6 +1515,7 @@ $('#btn-new-dir').onclick = () => createEntry(state.selected && !tabOf(state.sel
 // ───────── 빠른 열기 (⌘P) ─────────
 const pal = { files: null, dirs: [], ts: 0, heads: null, headsTs: 0, withHeads: store.get('palHeads', true), loading: null, items: [], sel: 0, dir: '', inDir: false };
 function openPalette() {
+  closePicker(); if ($('#find') && !$('#find').hidden) closeFind();   // 떠 있는 패널은 하나만 (겹치면 뒤의 것이 키를 받는다)
   $('#palette').hidden = false; const inp = $('#pal-input'); inp.value = ''; inp.focus();
   pal.dir = dirOfSel(); setPalHeads(pal.withHeads, true); setPalScope(store.get('palInDir', false));
   loadPalFiles();
@@ -1945,7 +1969,7 @@ function applyTheme(name) {
 }
 lightMQ.addEventListener?.('change', () => { if (store.get('theme', 'dark') === 'system') applyTheme('system'); });
 
-const SETTINGS_DEFAULT = { searchTypes: ['yaml', 'json', 'python', 'markdown', 'java'], searchAll: false, customExts: '', theme: 'dark', checkUpdates: true, gitMarks: true, imageFit: 'fill', autoSave: '1', recentDocs: 5 };
+const SETTINGS_DEFAULT = { searchTypes: ['yaml', 'json', 'python', 'markdown', 'java'], searchAll: false, customExts: '', theme: 'dark', checkUpdates: true, gitMarks: true, mdBreaks: true, imageFit: 'fill', autoSave: '1', recentDocs: 5 };
 
 // ───────── 업데이트 확인 (서버가 GitHub Releases 의 최신 버전과 비교) ─────────
 let updateInfo = null;
@@ -2086,6 +2110,7 @@ function openSettings() {
       el('div', { className: 'st-note', textContent: '파일 마스크를 직접 입력하면 마스크가 우선합니다. 파일 이름 검색(Shift×2)은 항상 모든 파일을 대상으로 합니다.' }),
       el('div', { className: 'st-sec', textContent: '버전 / 업데이트' }), verBox(),
       el('div', { className: 'st-sec', textContent: 'Git' }),
+      row(settings.mdBreaks !== false, '마크다운: 줄바꿈을 그대로 보이기', '문단 안에서 Enter(스마트 편집은 Shift+Enter)로 바꾼 줄이 보기에서도 줄바꿈으로 보입니다. 끄면 GitHub 처럼 한 줄로 이어 붙입니다 (파일 내용은 바뀌지 않음)', (v) => { settings.mdBreaks = v; saveSettings(); for (const x of state.tabs) x._view = null; renderContent(); }),
       row(settings.gitMarks !== false, '트리에 git 변경 표시', '변경된 파일/폴더에 색과 표시 (끄면 git 상태를 미리 읽지 않음)', (v) => { settings.gitMarks = v; saveSettings(); if (v) loadGit(); else computeGitMarks(); }),
       row(settings.checkUpdates !== false, '시작할 때 업데이트 자동 확인', 'GitHub 에 최신 버전 조회 요청 1건 (끄면 요청 없음)', (v) => { settings.checkUpdates = v; saveSettings(); if (!v) $('#st-update').hidden = true; }),
       el('div', { className: 'st-foot' }, reset, close));
@@ -2093,6 +2118,7 @@ function openSettings() {
   draw(); box.hidden = false;
 }
 document.addEventListener('mousedown', (e) => { const s = $('#settings'); if (s && !s.hidden && !e.target.closest('#settings') && !e.target.closest('#btn-settings') && !e.target.closest('#ff-scope')) s.hidden = true; });
+document.addEventListener('keydown', (e) => { const st = $('#settings'); if (e.key === 'Escape' && st && !st.hidden && !e.isComposing) { e.preventDefault(); st.hidden = true; } });   // 설정 창도 Esc 로 닫힌다
 $('#btn-settings').onclick = () => { const s = $('#settings'); s && !s.hidden ? (s.hidden = true) : openSettings(); };
 
 // ───────── Find in Files (⌘/Ctrl+Shift+F) ─────────
@@ -2128,6 +2154,7 @@ function buildFind() {
     else if (e.key === 'Enter') { e.preventDefault(); if (ff.sel >= 0) openHit(ff.sel); else { clearTimeout(ff.timer); runFind(); } }
   };
   q.onkeydown = g.onkeydown = keys;
+  panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.target !== q && e.target !== g) { e.preventDefault(); closeFind(); } });   // 결과 줄을 눌러 포커스가 입력창 밖에 있어도 Esc 로 닫힌다
   $('#ff-all').onclick = () => { store.set('ffInDir', false); setFindScope(false); }; $('#ff-dir').onclick = () => { store.set('ffInDir', true); setFindScope(true); };
   document.addEventListener('mousedown', (e) => { if (!panel.hidden && !e.target.closest('#find') && !e.target.closest('#settings')) closeFind(); });
 }
@@ -2140,6 +2167,7 @@ function setFindScope(inDir, run = true) {
   if (run) { runFind(); $('#ff-q').focus(); }
 }
 function openFind() {
+  closePalette(); closePicker();
   buildFind();
   ff.dir = dirOfSel(); setFindScope(store.get('ffInDir', false), false);
   const ta = $('textarea.editor'); let sel = '';
@@ -3155,7 +3183,7 @@ function drawRun() {
       r.onclick = async () => {
         if (!m) return toast('등록 해제된 스크립트입니다');
         const t = openRunTab(m, false);                 // 같은 탭을 재사용하되 '지난 결과 보기' 모드
-        if (t.job) return toast('실행 중입니다 — 끝난 뒤에 지난 결과를 볼 수 있습니다');   // 실행 중에 다시 그리면 실시간 출력이 떨어져 나간다
+        if (t.job) return toast('실행 중입니다 — 끝난 뒤에 지난 결과를 볼 수 있습니다');   // 지난 결과가 지금 실행의 출력을 덮어쓰지 않게
         t.vals = { ...(h.params || {}) }; t.preset = h.preset || '';   // 그때 쓴 파라미터로 폼을 채움
         t.viewing = h.id; t.runId = h.id; t.fold = true; t.where = { cwd: h.cwd, git: h.git || null, at: h.startedAt };   // 지난 출력을 넓게
         try { t.out = (await api('GET', 'run/log', { id: h.id })).log; } catch { t.out = ''; }
@@ -3229,7 +3257,7 @@ function runView(t) {
   };
   const presets = Object.keys(m.presets || {});
   if (presets.length) {   // 프리셋을 고르면 그 값으로 폼을 채운다 (이후 개별 수정 가능)
-    const sel = el('select', { id: 'rp-@preset', onchange() { if (t.job) { this.value = t.preset || ''; return toast('실행 중에는 프리셋을 바꿀 수 없습니다'); } t.preset = this.value; t.vals = {}; t.dom = null; renderContent(); } }, el('option', { value: '', textContent: '(기본값)' }), ...presets.map((k) => el('option', { value: k, textContent: '@' + k + '  ' + Object.entries(m.presets[k]).map(([a, b]) => a + '=' + b).join(' ') })));
+    const sel = el('select', { id: 'rp-@preset', onchange() { t.preset = this.value; t.vals = {}; t.dom = null; renderContent(); } }, el('option', { value: '', textContent: '(기본값)' }), ...presets.map((k) => el('option', { value: k, textContent: '@' + k + '  ' + Object.entries(m.presets[k]).map(([a, b]) => a + '=' + b).join(' ') })));
     sel.value = t.preset || '';
     form.append(el('label', { htmlFor: sel.id, textContent: '프리셋' }), sel);
   }
@@ -3239,7 +3267,7 @@ function runView(t) {
     const save = el('button', { textContent: '저장', title: '이 세션키를 저장 (다음부터 재사용)', async onclick() {
       const v = inp.value.trim(); if (!v) return toast('값을 붙여넣으세요');
       try { await api('PUT', 'secret', {}, { name: sdef.name, value: v }); } catch (e) { return toast(e.message); }
-      runUi.secrets.add(sdef.name); inp.value = ''; toast(sdef.name + ' 세션키 저장됨'); if (!t.job) { t.dom = null; renderContent(); }   // 실행 중에 다시 그리면 실시간 출력이 떨어져 나간다
+      runUi.secrets.add(sdef.name); inp.value = ''; toast(sdef.name + ' 세션키 저장됨'); t.dom = null; renderContent();
     } });
     const wrap = el('div', { className: 'rv-secret' }, inp, save, el('span', { className: 'ss-badge ' + (saved ? 'on' : 'off'), textContent: saved ? '● 저장됨' : '미저장' }));
     form.append(el('label', { htmlFor: '', title: 'SS_SECRET_' + sdef.name.toUpperCase().replace(/[^A-Z0-9]/g, '_') }, '🔑 ' + sdef.name), wrap);
@@ -3263,6 +3291,7 @@ function runView(t) {
     const idle = !t.job && !t.viewing && !t.out; out.hidden = idle; top.classList.toggle('idle', idle); clear.hidden = cp.hidden = idle; };   // 실행 전엔 터미널을 숨기고, 실행하면 보여준다
   const refind = () => { if (fb.open && t.path === state.active) { clearTimeout(t.findT); t.findT = setTimeout(() => runFileFind(false), 200); } };   // 출력이 늘어나도 찾기 결과 유지
   const append = (s) => { const stick = out.scrollHeight - out.scrollTop - out.clientHeight < 40; t.out = (t.out + s).slice(-400000); term.write(s); if (stick) out.scrollTop = out.scrollHeight; refind(); };
+  t.ui = { append, paint, drawWhere };   // 실행 중에 화면을 다시 만들어도(프리셋 변경 등) 출력이 새 화면으로 이어지게, 스트림은 항상 t.ui 를 거친다
   const run = async () => {
     if (t.job) return;
     const missing = m.params.find((p) => p.required && (t.vals[p.name] === '' || t.vals[p.name] === undefined));
@@ -3272,17 +3301,17 @@ function runView(t) {
     if (m.danger && !await uiConfirm(`'${m.name}' 은(는) danger 스크립트입니다. 실행할까요?\n\n${runCmdline(t)}`)) return;
     t.out = ''; term.reset(); refind(); t.viewing = null; go.textContent = '▶ 실행'; t.status = { cls: 'run', text: '시작 중…' }; t.job = { id: null }; setFold(true); paint();
     const params = {}; for (const p of m.params) { const v = t.vals[p.name]; if (v !== '' && v !== undefined) params[p.name] = v; }
-    let r; try { r = await api('POST', 'run/exec', {}, { name: m.name, params, preset: t.preset || undefined, ...termSize(out) }); } catch (e) { t.job = null; t.status = { cls: 'fail', text: e.message }; paint(); return; }
-    t.job = { id: r.id }; t.runId = r.id; t.where = { cwd: r.cwd, git: r.git || null, at: r.startedAt, run: true }; drawWhere(); t.status = { cls: 'run', text: '실행 중…' }; paint(); runUi.running.add(m.name); drawRun();
-    append(`$ ${r.cmdline}\n`);
+    let r; try { r = await api('POST', 'run/exec', {}, { name: m.name, params, preset: t.preset || undefined, ...termSize(out) }); } catch (e) { t.job = null; t.status = { cls: 'fail', text: e.message }; t.ui.paint(); return; }
+    t.job = { id: r.id }; t.runId = r.id; t.where = { cwd: r.cwd, git: r.git || null, at: r.startedAt, run: true }; t.ui.drawWhere(); t.status = { cls: 'run', text: '실행 중…' }; t.ui.paint(); runUi.running.add(m.name); drawRun();
+    t.ui.append(`$ ${r.cmdline}\n`);
     const es = new EventSource(`/api/run/stream?id=${r.id}&root=${encodeURIComponent(state.root)}`); t.es = es;
-    es.addEventListener('data', (e) => append(JSON.parse(e.data)));
+    es.addEventListener('data', (e) => t.ui.append(JSON.parse(e.data)));
     es.addEventListener('end', (e) => {
       es.close(); const d = JSON.parse(e.data); t.job = null; t.es = null;
       t.status = d.code === 0 ? { cls: 'ok', text: `✓ 완료 · ${(d.ms / 1000).toFixed(1)}s` } : { cls: 'fail', text: `✗ ${d.signal ? '중단됨 (' + d.signal + ')' : 'exit ' + d.code} · ${(d.ms / 1000).toFixed(1)}s` };
-      paint(); runUi.running.delete(m.name); loadRun();
+      t.ui.paint(); runUi.running.delete(m.name); loadRun();
     });
-    es.onerror = () => { if (t.job && es.readyState === 2) { t.job = null; t.status = { cls: 'fail', text: '연결이 끊겼습니다' }; paint(); } };
+    es.onerror = () => { if (t.job && es.readyState === 2) { t.job = null; t.status = { cls: 'fail', text: '연결이 끊겼습니다' }; t.ui.paint(); } };
   };
   go.onclick = run;
   stop.onclick = async () => { if (t.job?.id) { try { await api('POST', 'run/kill', {}, { id: t.job.id }); } catch {} } };
@@ -4066,12 +4095,14 @@ function imageViewer(t, o = {}) {
   // 전체화면: 먼저 창 전체를 검정으로 덮고(바로 보임) 화면에 꽉 맞춘 뒤, 진짜 전체화면을 요청한다
   //  · 네이티브 앱: 창 전체화면 (창이 이미 전체화면이면 그대로 — 토글하면 오히려 꺼진다)  · 브라우저: Fullscreen API (사용자 동작 안에서만 됨, 안 되면 창 안을 덮은 채로)
   function enterFs() {
+    fsOwner = { box, exitFs };
     v.fitMode = true; setFs(true); if (v.el) setFit();
     const native = window.webkit?.messageHandlers?.fullscreen;
     if (native) { if (!(innerWidth >= screen.width && innerHeight >= screen.height)) { v.ownFs = true; native.postMessage('toggle'); } }
     else if (!document.fullscreenElement) box.requestFullscreen?.().catch(() => {});
   }
   function exitFs() { // 우리가 켠 전체화면만 끈다
+    if (fsOwner?.box === box) fsOwner = null;
     const native = window.webkit?.messageHandlers?.fullscreen;
     if (native && v.ownFs) native.postMessage('toggle'); else if (!native && document.fullscreenElement) document.exitFullscreen().catch(() => {});
     v.ownFs = false; setFs(false); if (v.el && v.fitMode) setFit();
@@ -4160,6 +4191,7 @@ function galDispose(t) {
   const g = t.g; if (!g) return;
   g.io?.disconnect(); g.ro?.disconnect(); cancelAnimationFrame(g.raf); clearTimeout(g.refreshT);
   if (g.viewer) g.viewer.remove();
+  fsCheck();
   if (galWatch?.dir === t.dir) galUnwatch();
   t.g = null;
 }
@@ -4766,13 +4798,23 @@ function listEnter(e, ta) {
   if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || e.isComposing || e.keyCode === 229) return false;
   const v = ta.value, s = ta.selectionStart;
   const ls = v.lastIndexOf('\n', s - 1) + 1, nl = v.indexOf('\n', s), le = nl < 0 ? v.length : nl;
-  const m = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(v.slice(ls, le));
-  if (!m || s < ls + m[1].length + m[2].length + m[3].length) return false;   // 기호 앞/안에서는 평소 Enter
-  e.preventDefault();
-  if (!m[5].trim() && s >= le) { // 빈 항목에서 Enter: 기호를 지우고 빈 줄로 (목록 끝내기)
-    // 빈 문자열 insertText 는 WebKit 에서 줄 전체를 지우며 앞 줄과 합쳐 버린다 → 앞 줄바꿈까지 골라 '\n' 으로 바꾼다
-    if (ls > 0) { ta.setSelectionRange(ls - 1, le); document.execCommand('insertText', false, '\n'); }
+  const line = v.slice(ls, le), m = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(line);
+  const endBlock = () => {   // 기호를 지우고 목록/인용을 끝낸다. 앞 줄이 내용이면 빈 줄을 하나 둔다 — 바로 다음 줄에 쓰면 마크다운에서는 앞 항목에 이어 붙기 때문
+    // 빈 문자열 insertText 는 WebKit 에서 줄 전체를 지우며 앞 줄과 합쳐 버린다 → 앞 줄바꿈까지 골라 줄바꿈으로 바꾼다
+    if (ls > 0) { ta.setSelectionRange(ls - 1, le); document.execCommand('insertText', false, ls > 1 && v[ls - 2] !== '\n' ? '\n\n' : '\n'); }
     else { ta.setSelectionRange(0, le); document.execCommand('delete'); }
+  };
+  if (!m) {   // 인용(>): 다음 줄도 인용으로 잇고, 빈 인용 줄에서 Enter 면 끝낸다
+    const q = /^(\s*>+ ?)(.*)$/.exec(line); if (!q || s < ls + q[1].length) return false;
+    e.preventDefault();
+    if (!q[2].trim() && s >= le) endBlock(); else document.execCommand('insertText', false, '\n' + q[1]);
+    return true;
+  }
+  if (s < ls + m[1].length + m[2].length + m[3].length) return false;   // 기호 앞/안에서는 평소 Enter
+  e.preventDefault();
+  if (!m[5].trim() && s >= le) { // 빈 항목에서 Enter: 하위 항목이면 한 단계 내어쓰고, 맨 바깥이면 목록을 끝낸다
+    if (m[1]) { ta.setSelectionRange(ls, le); document.execCommand('insertText', false, m[1].replace(/( {1,2}|\t)$/, '') + m[2] + m[3] + (m[4] || '')); }
+    else endBlock();
     return true;
   }
   const marker = /^\d+/.test(m[2]) ? `${parseInt(m[2], 10) + 1}${m[2].slice(-1)}` : m[2];
@@ -4820,6 +4862,7 @@ function smartEditor(t) {
   const pane = el('div', { className: 'pane smart' }), doc = el('div', { className: 'md smart-doc' });
   pane.append(doc);
   const eol = t.content.includes('\r\n') ? '\r\n' : '\n';
+  marked.setOptions({ gfm: true, breaks: settings.mdBreaks !== false });   // 줄바꿈 처리는 토큰을 만들 때 정해진다
   const lexFrag = (raw) => marked.lexer(raw).map((tok) => ({ type: tok.type, raw: tok.raw, tok }));
   let blocks = lexFrag(t.content.replace(/\r\n/g, '\n')), editIdx = -1, lastIdx = -1;
   doc._blockLines = () => { let line = 1; return blocks.map((b) => { const a = line, n = b.raw.replace(/\s+$/, '').split('\n').length; line += b.raw.split('\n').length - 1; return { a, b: a + n - 1 }; }); };   // 블록 i → 원문 줄 범위 (Git 히스토리용)
@@ -4854,12 +4897,17 @@ function smartEditor(t) {
     const repl = raw ? lexFrag(raw) : [];
     blocks.splice(i, 1, ...repl); changed(); return { shift: repl.length - 1, last: i + repl.length - 1 };
   }
-  function insertBlockAfter(i, body) { // 블록 i 뒤에 새 블록(들)을 넣고 첫 새 블록의 인덱스를 반환
+  const nls = (x) => (x.match(/\n/g) || []).length;
+  function insertBlockAfter(i, body) { // 블록 i 바로 뒤에 새 블록(들)을 넣고 첫 새 블록의 인덱스를 반환. 앞뒤 간격은 정확히 빈 줄 하나가 되게 맞춘다
     const ins = [], newBlocks = body ? lexFrag(body) : [{ type: 'paragraph', raw: '', tok: null, fresh: true }];
-    let at = i < 0 ? 0 : i + 1;
-    if (i >= 0) { if (blocks[at]?.type === 'space') at++; else ins.push({ type: 'space', raw: '\n\n', tok: null, added: !body }); }
+    const at = i < 0 ? 0 : i + 1, sp = (raw) => ({ type: 'space', raw, tok: null, added: !body });
+    if (i >= 0) {   // 앞 블록이 이미 갖고 있는 줄바꿈(문단 끝의 '\n', 파일 끝 개행)을 세어 모자란 만큼만 넣는다 — 그냥 '\n\n' 을 넣으면 빈 줄이 하나 더 생긴다
+      const have = nls(blocks[i].type === 'space' ? blocks[i].raw : tailOf(blocks[i].raw));
+      if (have < 2) ins.push(sp('\n'.repeat(2 - have)));
+      if (at >= blocks.length && have && blocks[i].type !== 'space') newBlocks.push(sp('\n'));   // 파일이 개행으로 끝났으면 새 블록 뒤에도 개행을 둔다
+    }
     ins.push(...newBlocks);
-    if (blocks[at] && blocks[at].type !== 'space') ins.push({ type: 'space', raw: '\n\n', tok: null, added: !body });
+    if (blocks[at] && blocks[at].type !== 'space') ins.push(sp('\n\n'));
     blocks.splice(at, 0, ...ins);
     return at + (ins[0].type === 'space' ? 1 : 0);
   }
@@ -4882,7 +4930,7 @@ function smartEditor(t) {
   function blockEl(b, i) {
     const d = el('div', { className: 'sb' + (i === editIdx ? ' editing' : '') }); d.dataset.i = i;
     if (i === editIdx) { d.append(makeEditor(b)); return d; }
-    try { d.append(...renderMarkdown(t, DOMPurify.sanitize(marked.parser([b.tok]), { USE_PROFILES: { html: true } })).childNodes); } catch { d.textContent = b.raw; }
+    try { d.append(...renderMarkdown(t, mdSanitize(marked.parser([b.tok]))).childNodes); } catch { d.textContent = b.raw; }
     d.querySelectorAll('input[type=checkbox]').forEach((c, k) => { c.disabled = false; c.onchange = () => toggleTask(i, k); });
     return d;
   }
@@ -4913,13 +4961,16 @@ function smartEditor(t) {
   }
   const finish = () => { commitEdit(); render(); };
   function newBlockAfterCurrent(body) { // 현재 블록을 확정하고 그 아래에 새 문단을 만들어 편집 (현재 블록이 비면 삭제됨)
-    const r = commitEdit(); startEdit(insertBlockAfter(r.last, body), 0);
+    const r = commitEdit(), at = insertBlockAfter(r.last, body);
+    if (body) changed();   // 나눠서 옮긴 뒷부분을 바로 문서 내용에 반영 (안 하면 Esc → 저장 때 뒷부분이 빠진 채 저장된다)
+    startEdit(at, 0);
   }
   function mergePrev(ta) { // 블록 맨 앞에서 Backspace: 앞 블록과 합치기 (빈 블록이면 삭제)
     const i = editIdx; let j = i - 1; while (j >= 0 && blocks[j].type === 'space') j--; if (j < 0) return false;
-    const prevBody = blocks[j].raw.replace(/\s+$/, ''), tail = tailOf(blocks[j].raw), cur = ta.value;
-    editIdx = -1; blocks.splice(i, 1);
-    blocks.splice(j, 1, ...lexFrag(prevBody + cur + tail)); changed(); startEdit(j, prevBody.length); return true;
+    const prevBody = blocks[j].raw.replace(/\s+$/, ''), cur = ta.value.replace(/\s+$/, '');
+    const tail = tailOf(blocks[i].raw), next = blocks[i + 1];   // 합친 블록 뒤의 간격은 지금 블록의 것. 두 블록 사이에 있던 빈 줄은 없앤다 (남겨 두면 합칠 때마다 빈 줄이 늘어난다)
+    editIdx = -1;
+    blocks.splice(j, i - j + 1, ...lexFrag(prevBody + cur + tail + (!tail && next && next.type !== 'space' ? '\n\n' : ''))); changed(); startEdit(j, prevBody.length); return true;
   }
   function neighbor(dir) {
     let j = editIdx + dir; while (j >= 0 && j < blocks.length && blocks[j].type === 'space') j += dir;
@@ -4941,6 +4992,7 @@ function smartEditor(t) {
       e.preventDefault();
       const lm = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(line), qm = /^(\s*>+\s?)(.*)$/.exec(line);
       if (lm) { // 목록: 다음 항목 자동 생성, 빈 항목에서 Enter 면 목록 종료
+        if (!lm[5].trim() && s >= le && lm[1]) { ta.setSelectionRange(ls, le); document.execCommand('insertText', false, lm[1].replace(/( {1,2}|\t)$/, '') + lm[2] + lm[3] + (lm[4] || '')); return; }   // 빈 하위 항목: 한 단계 내어쓰기
         if (!lm[5].trim() && s >= le) { ta.value = v.slice(0, ls).replace(/\n$/, ''); newBlockAfterCurrent(''); return; }
         const marker = /^\d+/.test(lm[2]) ? `${parseInt(lm[2], 10) + 1}${lm[2].slice(-1)}` : lm[2];
         document.execCommand('insertText', false, '\n' + lm[1] + marker + lm[3] + (lm[4] ? '[ ] ' : '')); return;
@@ -5176,7 +5228,7 @@ function drawRecent() {
   }));
 }
 $('#btn-fav').onclick = () => toggleFavDir(state.root);
-const go = (p) => { addRecent(p); try { sessionStorage.setItem('ss:navFrom', state.root); } catch {} location.href = '/?root=' + encodeURIComponent(p); };   // navFrom: 거기서 끝까지 뒤로 가면 여기로
+const go = async (p) => { if (!await leaveOk('그래도 폴더를 바꿀까요?')) return; addRecent(p); try { sessionStorage.setItem('ss:navFrom', state.root); } catch {} location.href = '/?root=' + encodeURIComponent(p); };   // navFrom: 거기서 끝까지 뒤로 가면 여기로
 async function pruneRecents() { // 삭제되었거나 이동된 폴더는 최근 목록에서 제거
   const alive = new Set();
   await Promise.all(recents().map(async (r) => { try { await api('GET', 'browse', { path: r }); alive.add(r); } catch {} }));
@@ -5197,6 +5249,7 @@ async function tryGallery(v) {
 }
 async function openPicker(mode = 'dir', initial, pasted) {
   if (mode === 'file' && pasted && initial != null && await tryGallery(initial)) return;
+  closePalette(); if ($('#find') && !$('#find').hidden) closeFind();
   pk.mode = mode; $('#picker').hidden = false; const inp = $('#pk-input');
   inp.placeholder = mode === 'file' ? '열 파일의 경로 (/path/to/file.md 또는 file:///…)' : '/path/to/folder';
   inp.value = initial != null ? cleanPath(initial) : (mode === 'file' && state.active && isExt(state.active) ? dirOf(absOf(state.active)) : state.root) + '/'; inp.focus(); await pruneRecents(); await pkLoad();
