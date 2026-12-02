@@ -423,7 +423,10 @@ $('#ts-input').onkeydown = (e) => {
 
 // ───────── 파일 열기/저장 ─────────
 let openSeq = 0;
+// HTML 은 편집기 탭 대신 기본 브라우저로 연다. 편집은 트리 우클릭 '편집기로 열기' (mode 를 주거나 줄 위치(at)로 가는 경우·이미 열린 탭은 편집기)
+const isHtml = (p) => typeof p === 'string' && /\.html?$/i.test(p) && !isMemo(p);
 async function openFile(p, mode, at) {
+  if (!mode && !at && isHtml(p) && !tabOf(p)) { state.selected = p; return revealPath(p, 'open'); }
   flushAll();   // 다른 파일로 넘어가기 전에 마지막 편집까지 저장
   const seq = ++openSeq;
   let t = tabOf(p);
@@ -714,7 +717,7 @@ function renderToolbar() {
   if (t.kind === 'diff') {
     const seg = el('span', { className: 'seg' }, ...MODES.diff.map(([m, label]) => btn(label, '', () => { t.mode = m; store.set('diffMode', m); renderToolbar(); renderContent(); }, t.mode === m ? 'on' : '')));
     bar.replaceChildren(el('span', { className: 'path' }), seg, el('span', { className: 'sep' }),
-      ...(t.rel && !t.gone ? [btn('파일 열기', '이 파일을 편집기로 열기', () => openFile(t.rel))] : []),
+      ...(t.rel && !t.gone ? [btn('파일 열기', '이 파일을 편집기로 열기', () => openFile(t.rel, isHtml(t.rel) ? 'edit' : undefined))] : []),
       btn('새로고침', '변경 내용 다시 계산', () => loadDiff(t)));
     return;
   }
@@ -1369,7 +1372,7 @@ $('#tree').addEventListener('contextmenu', (ev) => {
     [isDir ? `${FM}에서 열기` : `${FM}에서 보기`, () => revealPath(p, 'reveal')],
     ...(isDir ? [['🖼 이미지 갤러리로 보기', () => openGallery(p ? state.root + '/' + p : state.root)]] : []),
   ];
-  if (!isDir) items.push(['기본 앱으로 열기', () => revealPath(p, 'open')]);
+  if (!isDir) items.push(...(isHtml(p) ? [['편집기로 열기', () => openFile(p, 'edit')], ['브라우저로 열기', () => revealPath(p, 'open')]] : [['기본 앱으로 열기', () => revealPath(p, 'open')]]));
   if (state.platform === 'darwin') items.push(['터미널에서 열기', () => revealPath(p, 'terminal')]);
   if (row && !isDir && isEnc(p)) items.push(['🔓 암호 해제 (평문으로 되돌리기)…', () => decryptEntry(p)], ['지금 잠그기', lockAll]);
   else if (row && !isDir && kindOf(p) !== 'image') items.push(['🔒 암호화…', () => encryptEntry(p)]);
@@ -1824,7 +1827,7 @@ async function navOpen(p) { // 기록의 항목을 다시 보여 준다 (닫힌 
     await openHistory({ path: src, scope }); return state.active === p;
   }
   if (/^@(run|sql|diff)\//.test(p)) return false;   // 닫은 실행/SQL/diff 탭은 다시 열 수 없다
-  await openFile(p); return state.active === p;
+  await openFile(p, isHtml(p) ? 'edit' : undefined); return state.active === p;   // 닫은 HTML 탭은 편집기 탭이었다
 }
 let navBusy = false;
 async function navStep(d) { // d: -1 뒤로, +1 앞으로
@@ -2908,7 +2911,7 @@ function histToolbar(t, bar) {
   const w = t.repo.web, ref = t.repo.branch && t.repo.branch !== 'HEAD' ? t.repo.branch : t.repo.head;
   const seg = el('span', { className: 'seg' }, ...MODES.diff.map(([m, label]) => btn(label, '', () => { t.mode = m; store.set('diffMode', m); renderToolbar(); drawHistDetail(t); }, t.mode === m ? 'on' : '')));
   const items = [el('span', { className: 'path' }), seg, el('span', { className: 'sep' })];
-  if (t.scope === 'file' || t.scope === 'lines') items.push(btn('파일 열기', '이 파일을 편집기로 열기', () => openFile(t.src, undefined, t.range ? { line: t.range.a } : undefined)));
+  if (t.scope === 'file' || t.scope === 'lines') items.push(btn('파일 열기', '이 파일을 편집기로 열기', () => openFile(t.src, isHtml(t.src) ? 'edit' : undefined, t.range ? { line: t.range.a } : undefined)));
   if (w && ref) items.push(btn(`↗ ${webName(w)}`, `${webName(w)}의 커밋 기록 페이지 열기`, () => window.open(webUrl(w, 'history', { ref, path: t.scope === 'repo' ? '' : t.rel }), '_blank')));
   items.push(btn('↻', '다시 불러오기', () => histReload(t)));
   bar.replaceChildren(...items);
