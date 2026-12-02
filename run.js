@@ -94,7 +94,7 @@ function get(name) {
 }
 function toYaml(m, extra) {   // 사람이 읽고 고치기 좋은 순서로
   const o = {};
-  for (const k of ['name', 'description', 'script', 'interpreter', 'cwd', 'danger', 'secrets', 'params', 'presets']) if (m[k] !== undefined && !(k === 'params' && !m[k].length)) o[k] = m[k];
+  for (const k of ['name', 'description', 'script', 'interpreter', 'cwd', 'danger', 'color', 'pty', 'secrets', 'params', 'presets']) if (m[k] !== undefined && !(k === 'params' && !m[k].length)) o[k] = m[k];
   if (o.params) o.params = o.params.map(({ as, ...p }) => (as === 'flag' ? p : { ...p, as }));   // 기본값은 생략
   Object.assign(o, extra);
   return YAML.dump(o, { lineWidth: -1, noRefs: true });
@@ -313,20 +313,21 @@ function start(m, given, { cwd, source = 'cli', stdio, preset, shellEnv = false,
   if (usePty) { const { cols, rows } = ptySize(pty); exe = '/usr/bin/script'; argv = ['-q', '/dev/null', '/bin/sh', '-c', `stty -onlcr -echo cols ${cols} rows ${rows} 2>/dev/null; exec "$0" "$@"`, cmd, ...args]; }
   const child = spawn(exe, argv, { cwd: workdir, env: { ...base, ...env, SS_RUN_ID: id, SS_RUN_NAME: m.name }, stdio: stdio ? ['inherit', 'pipe', 'pipe'] : ['ignore', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   job.child = child;
-  const chunk = (d) => {
-    const s = d.toString(); log.write(d);
-    job.buf = (job.buf + s).slice(-MAX_BUF); job.emit('data', s);
+  const chunk = (d, dec) => {   // dec: 그 스트림의 StringDecoder — 한글이 조각 경계에서 잘려 '��' 가 되지 않게 (로그 파일에는 바이트 그대로)
+    const s = typeof d === 'string' ? d : dec ? dec.write(d) : d.toString(); log.write(d);
+    if (s) { job.buf = (job.buf + s).slice(-MAX_BUF); job.emit('data', s); }
   };
   if (envNote) chunk(envNote);
   let head = usePty ? '' : null;   // pty: 맨 앞 "^D\b\b" 메아리를 걸러낼 때까지 잠깐 모은다
-  const out = (d) => {
-    if (head === null) return chunk(d);
+  const out = (d, dec) => {
+    if (head === null) return chunk(d, dec);
     head += d.toString();
     if (head.length < PTY_ECHO.length && PTY_ECHO.startsWith(head)) return;
     const s = head.startsWith(PTY_ECHO) ? head.slice(PTY_ECHO.length) : head; head = null;
     if (s) chunk(s);
   };
-  child.stdout.on('data', out); child.stderr.on('data', out);
+  const { StringDecoder } = require('string_decoder'), decOut = new StringDecoder('utf8'), decErr = new StringDecoder('utf8');
+  child.stdout.on('data', (d) => out(d, decOut)); child.stderr.on('data', (d) => out(d, decErr));
   child.on('error', (e) => { chunk(`\n[실행 실패] ${e.message}\n`); finish(null, null); });
   let done = false;
   const finish = (code, signal) => {
@@ -640,7 +641,7 @@ async function cli(argv) {
     const given = {}; for (const [k, v] of Object.entries(o)) given[k] = Array.isArray(v) ? v[v.length - 1] : v;
     const job = start(m, given, { cwd: process.cwd(), source: 'cli', preset, color: !!process.stdout.isTTY });
     job.on('data', (s) => process.stdout.write(s));
-    for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => kill(job.id));
+    for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => kill(job.id));   // SIGHUP: 터미널을 닫아도 스크립트가 고아로 남지 않게
     return await new Promise((r) => job.on('end', ({ code, signal }) => r(code ?? (signal ? 130 : 1))));
   } catch (e) { console.error(e.message); return e.status === 404 ? 127 : 2; }
 }

@@ -27,10 +27,12 @@ const KINDS = {
 
 // ───────── 연결 저장소 ─────────
 const readConns = () => { try { const j = JSON.parse(fs.readFileSync(CONN_FILE, 'utf8')); return Array.isArray(j) ? j : []; } catch { return []; } };
-const writeConns = (list) => { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(CONN_FILE, JSON.stringify(list, null, 2) + '\n', { mode: 0o600 }); };
+// 쓰다 끊겨도 연결·비밀번호 파일이 깨지지 않게: 임시 파일에 쓰고 바꿔치기 (깨지면 '{}' 로 읽혀 다음 저장 때 전부 사라진다)
+const writeSafe = (file, text) => { fs.mkdirSync(DIR, { recursive: true }); const tmp = file + '.tmp-' + process.pid; fs.writeFileSync(tmp, text, { mode: 0o600 }); fs.chmodSync(tmp, 0o600); fs.renameSync(tmp, file); };
+const writeConns = (list) => writeSafe(CONN_FILE, JSON.stringify(list, null, 2) + '\n');
 // 비밀번호는 ~/.shooting-star/db/secrets.json (권한 0600, 연결 id → 비밀번호)에 저장한다. 키체인은 쓰지 않는다.
 const fileSecrets = () => { try { return JSON.parse(fs.readFileSync(SECRETS_FILE, 'utf8')); } catch { return {}; } };
-const putFileSecrets = (s) => { fs.mkdirSync(DIR, { recursive: true }); fs.writeFileSync(SECRETS_FILE, JSON.stringify(s), { mode: 0o600 }); fs.chmodSync(SECRETS_FILE, 0o600); };
+const putFileSecrets = (s) => writeSafe(SECRETS_FILE, JSON.stringify(s));
 const setSecret = (id, pw) => putFileSecrets({ ...fileSecrets(), [id]: pw });
 const getSecret = (id) => fileSecrets()[id] || '';
 function delSecret(id) { const s = fileSecrets(); if (id in s) { delete s[id]; putFileSecrets(s); } }
@@ -45,13 +47,13 @@ function normalize(c) {
   else {
     if (!c.host) throw err('host 가 필요합니다');
     Object.assign(out, { host: String(c.host), port: Number(c.port) || k.port, user: String(c.user || ''), database: String(c.database || '') });
-    if (c.kind === 'trino') { out.https = !!c.https; Object.assign(out, trinoCat(c.catalog, out.database)); }   // catalog 는 선택: 비우면 모든 catalog 를 보여 주고 SQL 에서 catalog.schema.table 로 쓴다
+    if (c.kind === 'trino') { out.https = !!c.https; Object.assign(out, trinoCat(c.catalog, out.database)); if (c.auth && !['external', 'password'].includes(c.auth)) throw err(`지원하지 않는 인증 방식: ${c.auth} (password, external)`); if (c.auth === 'external') out.auth = 'external'; }   // catalog 는 선택: 비우면 모든 catalog 를 보여 주고 SQL 에서 catalog.schema.table 로 쓴다
     if (c.ssl) out.ssl = true;
   }
   return out;
 }
 function listConnections() {
-  return readConns().map((c) => ({ ...c, hasPassword: !k_file(c) && hasSecret(c.id), driver: driverState(c.kind), driverVersion: driverVersion(c.kind) }));
+  return readConns().map((c) => ({ ...c, hasPassword: !k_file(c) && hasSecret(c.id), ...(c.auth === 'external' ? { loggedIn: hasSecret(tokKey(c)) } : {}), driver: driverState(c.kind), driverVersion: driverVersion(c.kind) }));
 }
 const k_file = (c) => !!KINDS[c.kind]?.file;
 function saveConnection(c, password) {
@@ -61,11 +63,15 @@ function saveConnection(c, password) {
   if (typeof password === 'string' && password !== '' && !k_file(n)) setSecret(n.id, password);   // 비밀번호를 먼저 저장 (실패하면 연결도 만들지 않는다)
   if (old) list[list.indexOf(old)] = n; else list.push(n);
   writeConns(list);
-  if (old && ['kind', 'host', 'port', 'user', 'database', 'catalog', 'file', 'https'].some((k) => (old[k] ?? '') !== (n[k] ?? ''))) clearCache(n.id);   // 다른 DB 를 가리키게 되면 캐시를 버린다
+  if (old && ['kind', 'host', 'port', 'user', 'database', 'catalog', 'file', 'https', 'auth'].some((k) => (old[k] ?? '') !== (n[k] ?? ''))) clearCache(n.id);   // 다른 DB 를 가리키게 되면 캐시를 버린다
   closeConn(n.id);
   return n;
 }
-function deleteConnection(id) { writeConns(readConns().filter((c) => c.id !== id)); delSecret(id); closeConn(id); clearCache(id); }
+function deleteConnection(id) {
+  const list = readConns(), c = list.find((x) => x.id === id), rest = list.filter((x) => x.id !== id);
+  writeConns(rest); delSecret(id); closeConn(id); clearCache(id);
+  if (c?.auth === 'external' && !rest.some((x) => x.auth === 'external' && tokKey(x) === tokKey(c))) delSecret(tokKey(c));   // 같은 서버·사용자를 쓰는 다른 연결이 없으면 로그인 토큰도 지운다
+}
 function findConn(ref) {   // id 또는 이름
   const list = readConns(), c = list.find((x) => x.id === ref) || list.find((x) => x.name === ref);
   if (!c) throw err(`연결을 찾을 수 없습니다: ${ref}  (ss db list)`, 404);
@@ -197,24 +203,98 @@ async function openDuckdb(c) {
     close: () => { try { cn.closeSync?.(); inst.closeSync?.(); } catch {} },
   };
 }
+// ───────── Trino 외부 인증 (OAuth2 — JDBC/DBeaver 의 externalAuthentication=true) ─────────
+// 인증 없이 요청하면 서버가 401 + `WWW-Authenticate: Bearer x_redirect_server="…", x_token_server="…"` 를 준다.
+// x_redirect_server 를 브라우저로 열어 로그인하게 하고, 그동안 x_token_server 를 폴링해 토큰을 받는다 ({nextUri} = 아직, {token} = 완료, {error} = 실패).
+// 토큰은 서버·사용자별로 secrets.json 에 둬서 (비밀번호와 같은 0600 파일) 연결 테스트 → 저장 → CLI(ss db) 가 한 번의 로그인을 같이 쓴다. 만료돼 401 이 오면 다시 로그인한다.
+const LOGIN_MS = 5 * 60 * 1000;
+const tokKey = (c) => `trino-token:${c.https ? 'https' : 'http'}://${String(c.host).toLowerCase()}:${c.port}|${c.user || ''}`;
+const logins = new Map();   // tokKey → { p, ctl, url } : 진행 중인 로그인 (동시에 온 요청들이 브라우저를 여러 번 열지 않도록 하나를 같이 기다린다)
+const hooks = { onLogin: null };   // 서버가 화면에 '브라우저에서 로그인하세요' 를 알릴 때 쓴다: (conn, url|null) => void
+const httpUrl = (u) => { try { return /^https?:$/.test(new URL(u).protocol); } catch { return false; } };
+function openBrowser(url) {
+  const [cmd, args] = process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['rundll32', ['url.dll,FileProtocolHandler', url]] : ['xdg-open', [url]];
+  try { execFile(cmd, args, () => {}); } catch {}
+}
+async function pollToken(url, signal, fix) {
+  const deadline = Date.now() + LOGIN_MS; let fails = 0;
+  while (Date.now() < deadline) {
+    if (signal.aborted) throw err('로그인을 취소했습니다', 400, 'AUTH');   // 쉬는 사이에 취소된 경우
+    const t0 = Date.now(), rc = new AbortController(), stop = () => rc.abort(); let j = null, slow = false;
+    signal.addEventListener('abort', stop, { once: true });
+    const tm = setTimeout(() => { slow = true; rc.abort(); }, 60000);   // 토큰 서버는 로그인이 끝날 때까지 응답을 붙들고 있을 수 있다 (long poll)
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': 'shooting-star' }, signal: rc.signal }), text = await r.text();
+      if (r.ok) { try { j = JSON.parse(text); } catch { throw new Error('토큰 서버 응답을 읽을 수 없습니다'); } }
+      else if (r.status < 500 && r.status !== 408 && r.status !== 429) throw err(`토큰 서버 HTTP ${r.status}: ${text.trim().replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 300)}`, 401, 'AUTH');
+      else throw new Error(`토큰 서버 HTTP ${r.status}`);
+    } catch (e) {
+      if (signal.aborted) throw err('로그인을 취소했습니다', 400, 'AUTH');
+      if (e.code === 'AUTH') throw e;
+      if (!slow && ++fails > 5) throw err('토큰 서버에 연결할 수 없습니다: ' + e.message, 502, 'AUTH');
+    } finally { clearTimeout(tm); signal.removeEventListener('abort', stop); }
+    if (j) {
+      fails = 0;
+      if (j.token) { fetch(url, { method: 'DELETE', headers: { 'User-Agent': 'shooting-star' } }).catch(() => {}); return String(j.token); }   // 받았다고 알려 서버가 토큰을 치우게 한다 (공식 클라이언트와 같음)
+      if (j.error) throw err('외부 인증 실패: ' + String(j.error).slice(0, 300), 401, 'AUTH');
+      if (j.nextUri) url = fix(j.nextUri);
+    }
+    if (Date.now() - t0 < 500) await new Promise((r) => setTimeout(r, 500));
+  }
+  throw err('로그인 시간이 초과되었습니다 (5분). 다시 실행해 브라우저에서 로그인을 마쳐 주세요.', 408, 'AUTH');
+}
+function trinoLogin(c, challenge, fix, stale) {   // → 토큰 (Promise). stale = 방금 401 을 받은 토큰
+  const key = tokKey(c), cur = getSecret(key);
+  if (cur && cur !== stale) return Promise.resolve(cur);   // 다른 요청/프로세스가 그사이 로그인을 끝냈다
+  if (logins.has(key)) return logins.get(key).p;
+  const pick = (n) => new RegExp(n + '="([^"]+)"', 'i').exec(challenge)?.[1];
+  const redirect = pick('x_redirect_server'), tokenUrl = pick('x_token_server');
+  if (!tokenUrl || !httpUrl(tokenUrl)) return Promise.reject(err(/\bbasic\b/i.test(challenge) ? '이 서버는 외부 인증(OAuth2)이 아니라 비밀번호 인증을 요구합니다. 연결 설정에서 인증을 "비밀번호" 로 바꾸세요.' : '서버가 외부 인증(OAuth2) 정보를 주지 않았습니다 (401). HTTPS 를 켰는지, 서버에 OAuth2 가 설정돼 있는지 확인하세요.', 401, 'AUTH'));
+  if (stale) delSecret(key);
+  const ctl = new AbortController(), url = redirect && httpUrl(redirect) ? fix(redirect) : null;
+  const p = (async () => {
+    if (url) { openBrowser(url); if (!hooks.onLogin) console.error(`[${c.name}] 브라우저에서 로그인하세요 (열리지 않으면 직접 여세요):\n  ${url}`); }
+    try { hooks.onLogin?.(c, url); } catch {}
+    const tok = await pollToken(fix(tokenUrl), ctl.signal, fix);
+    setSecret(key, tok); return tok;
+  })().finally(() => { logins.delete(key); try { hooks.onLogin?.(c, null); } catch {} });
+  p.catch(() => {});
+  logins.set(key, { p, ctl, url }); return p;
+}
+function logout(ref) {   // 저장된 로그인 토큰을 지운다 → 다음 쿼리 때 브라우저로 다시 로그인
+  const c = findConn(ref); if (c.auth !== 'external') throw err('외부 인증 연결이 아닙니다');
+  logins.get(tokKey(c))?.ctl.abort(); delSecret(tokKey(c)); closeConn(c.id); return { ok: true };
+}
 async function openTrino(c) {
   const base = `${c.https ? 'https' : 'http'}://${c.host}:${c.port}`;
-  const pw = pwOf(c);
+  const ext = c.auth === 'external', pw = ext ? '' : pwOf(c);
   const { catalog, database } = trinoCat(c.catalog, c.database);
-  const headers = { 'X-Trino-User': c.user || os.userInfo().username, ...(catalog ? { 'X-Trino-Catalog': catalog, ...(database ? { 'X-Trino-Schema': database } : {}) } : {}), 'User-Agent': 'shooting-star' };
+  // 외부 인증이면 사용자는 토큰이 정한다: 적지 않았으면 X-Trino-User 를 보내지 않는다 (OS 계정 이름을 보내면 '다른 사용자로 가장' 으로 거부될 수 있다)
+  const headers = { ...(c.user || !ext ? { 'X-Trino-User': c.user || os.userInfo().username } : {}), ...(catalog ? { 'X-Trino-Catalog': catalog, ...(database ? { 'X-Trino-Schema': database } : {}) } : {}), 'User-Agent': 'shooting-star' };
   if (pw) headers.Authorization = 'Basic ' + Buffer.from(`${c.user}:${pw}`).toString('base64');
+  if (ext) { const t = getSecret(tokKey(c)); if (t) headers.Authorization = 'Bearer ' + t; }
   let ctl = null, nextUri = null;
   // TLS 를 앞단(게이트웨이/LB)에서 끝내면 서버가 nextUri 를 http:// 로 돌려줄 수 있다 → 같은 호스트면 접속한 주소 기준으로 고친다
   const fix = (u) => { try { const x = new URL(u); if (x.hostname === c.host) { const b = new URL(base); x.protocol = b.protocol; x.port = b.port; } return x.href; } catch { return u; } };
-  const req = (url, opt) => { const t = setTimeout(() => ctl.abort(), 30000); return fetch(url, { ...opt, headers, signal: ctl.signal }).finally(() => clearTimeout(t)); };
+  const send = (url, opt) => { const t = setTimeout(() => ctl.abort(), 30000); return fetch(url, { ...opt, headers, signal: ctl.signal }).finally(() => clearTimeout(t)); };
+  const req = async (url, opt) => {
+    const res = await send(url, opt);
+    if (!ext || res.status !== 401) return res;
+    const challenge = res.headers.get('www-authenticate') || ''; res.body?.cancel().catch(() => {});
+    const tok = await trinoLogin(c, challenge, fix, (headers.Authorization || '').replace(/^Bearer /, ''));   // 토큰이 없거나 만료 → 브라우저 로그인 (끝날 때까지 기다린다)
+    headers.Authorization = 'Bearer ' + tok;
+    return send(url, opt);
+  };
+  const fail = (e) => (e.status ? e : err(ctl.signal.aborted ? '취소되었거나 시간이 초과되었습니다' : e.message, 400));
   return {
     async query(sql, { limit }) {
       ctl = new AbortController(); nextUri = null;
       let res;
-      try { res = await req(base + '/v1/statement', { method: 'POST', body: sql }); } catch (e) { throw err(ctl.signal.aborted ? '취소되었거나 시간이 초과되었습니다' : e.message, 400); }
+      try { res = await req(base + '/v1/statement', { method: 'POST', body: sql }); } catch (e) { throw fail(e); }
       let columns = [], rows = [];
       for (;;) {
         const text = await res.text().catch(() => ''); let j = {}; try { j = JSON.parse(text); } catch {}
+        if (res.status === 401 && !j.error) throw err(ext ? '로그인했지만 서버가 토큰을 받아들이지 않습니다 (401). 연결 우클릭 → 다시 로그인을 해 보세요.' : '인증이 필요합니다 (401). 사용자/비밀번호를 확인하거나, 서버가 SSO(OAuth2)를 쓰면 연결 설정에서 인증을 "외부 인증" 으로 바꾸세요.', 401, 'AUTH');
         if (!res.ok && !j.error) throw err(`Trino HTTP ${res.status}${text.trim() ? ': ' + text.trim().replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').slice(0, 400) : ''}`, 502);
         if (j.error) throw err(j.error.message || 'Trino 오류', 400);
         if (j.columns && !columns.length) columns = j.columns.map((x) => x.name);
@@ -222,12 +302,12 @@ async function openTrino(c) {
         nextUri = j.nextUri || null;
         if (rows.length > limit || !j.nextUri) break;
         await new Promise((r) => setTimeout(r, j.data ? 0 : 150));
-        try { res = await req(fix(j.nextUri), {}); } catch (e) { throw err(ctl.signal.aborted ? '취소되었거나 시간이 초과되었습니다' : e.message, 400); }
+        try { res = await req(fix(j.nextUri), {}); } catch (e) { throw fail(e); }
       }
       if (nextUri) fetch(fix(nextUri), { method: 'DELETE', headers }).catch(() => {});   // 남은 결과는 서버에서 정리
       return { columns, rows: rows.slice(0, limit + 1), affected: columns.length ? undefined : 0 };
     },
-    async cancel() { ctl?.abort(); if (nextUri) await fetch(fix(nextUri), { method: 'DELETE', headers }).catch(() => {}); },
+    async cancel() { if (ext) logins.get(tokKey(c))?.ctl.abort(); ctl?.abort(); if (nextUri) await fetch(fix(nextUri), { method: 'DELETE', headers }).catch(() => {}); },
     close() {},
   };
 }
@@ -283,7 +363,7 @@ async function query(ref, sql, { limit = 1000, offset = 0, paginate = true, forc
     const wrap = paginate ? wrapSql(c, sql) : null;
     if (wrap) {
       try { r = await exec(c, wrap(limit + 1, offset), limit); paged = true; }
-      catch (e) { if (e.code === 'NO_DRIVER' || /취소|cancel|interrupt/i.test(e.message)) throw e; if (offset > 0) throw e; r = null; }   // 감싸기 실패 → 원본으로 재시도 (1쪽일 때만)
+      catch (e) { if (e.code === 'NO_DRIVER' || e.code === 'AUTH' || /취소|cancel|interrupt/i.test(e.message)) throw e; if (offset > 0) throw e; r = null; }   // 감싸기 실패 → 원본으로 재시도 (1쪽일 때만)
     }
     if (!r) { if (offset > 0) throw err('이 쿼리는 페이징할 수 없습니다'); r = await exec(c, sql, limit); }
   } catch (e) {
@@ -446,9 +526,10 @@ const HELP = `ss db — DB 연결/쿼리 (UI 의 DB 메뉴, Claude/OpenAI 에이
                                                쿼리 실행 (읽기 전용 연결은 SELECT 류만)
   ss db schema <연결> [<스키마> [<테이블>]] [--refresh]   스키마/테이블/컬럼 조회 (캐시 사용, --refresh: 캐시 버리고 다시 가져옴)
   ss db add <이름> --kind postgres|mysql|mariadb|sqlite|duckdb|trino [--host h --port p --user u --database d | --file f]
-            [--catalog c (Trino, 선택)] [--schemas 'a, b_*, !tmp_*'] [--password-env VAR] [--write]      (비밀번호는 환경변수에서 읽어 ~/.shooting-star/db/secrets.json 에 저장; --write 가 없으면 읽기 전용)
+            [--catalog c (Trino, 선택)] [--https] [--auth external (Trino: 브라우저로 로그인하는 외부 인증/OAuth2)] [--schemas 'a, b_*, !tmp_*'] [--password-env VAR] [--write]      (비밀번호는 환경변수에서 읽어 ~/.shooting-star/db/secrets.json 에 저장; --write 가 없으면 읽기 전용)
   ss db history [연결] [n]                     최근 실행한 쿼리 (UI 와 공유)
   ss db rm <연결>
+  ss db logout <연결>                          외부 인증(Trino OAuth2) 로그인 토큰 삭제 → 다음 쿼리 때 브라우저로 다시 로그인
   ss db driver <종류>                          드라이버 설치·최신으로 업데이트 (postgres/mysql/mariadb/duckdb)
 `;
 const csv = (cols, rows) => [cols, ...rows].map((r) => r.map((v) => (v === null ? '' : /[",\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : String(v))).join(',')).join('\n');
@@ -494,10 +575,11 @@ async function cli(argv) {
     }
     if (sub === 'add') {
       const pw = o['password-env'] ? process.env[o['password-env']] : undefined;
-      const n = saveConnection({ name: pos[0], kind: o.kind, host: o.host, port: o.port, user: o.user, database: o.database, file: o.file, catalog: o.catalog, schemas: o.schemas, https: !!o.https, ssl: !!o.ssl, readOnly: !o.write }, pw);
+      const n = saveConnection({ name: pos[0], kind: o.kind, host: o.host, port: o.port, user: o.user, database: o.database, file: o.file, catalog: o.catalog, schemas: o.schemas, https: !!o.https || o.auth === 'external', auth: o.auth, ssl: !!o.ssl, readOnly: !o.write }, pw);
       console.log(`added: ${n.name} [${n.kind}]${n.readOnly ? ' 읽기 전용' : ''}`); return 0;
     }
     if (sub === 'history') { const c = pos[0] && /\D/.test(pos[0]) ? findConn(pos[0]) : null; for (const h of history({ id: c?.id, limit: Number(c ? pos[1] : pos[0]) || 20 })) console.log(`${new Date(h.t).toLocaleString()}  [${h.conn}] ${h.ok ? '✓' : '✗'} ${h.ms}ms ${h.src || ''}\n  ${h.sql.replace(/\s+/g, ' ').slice(0, 200)}${h.err ? '\n  ⚠ ' + h.err : ''}`); return 0; }
+    if (sub === 'logout') { logout(pos[0]); console.log('logged out'); return 0; }
     if (sub === 'rm') { deleteConnection(findConn(pos[0]).id); console.log('removed'); return 0; }
     if (sub === 'driver') { if (!KINDS[pos[0]]) throw err(`종류: ${Object.keys(KINDS).join(', ')}`); console.error('설치 중…'); const r = await installDriver(pos[0]); console.log(`✓ 설치됨${r.version ? ' (' + KINDS[pos[0]].pkg + '@' + r.version + ')' : ''}`); return 0; }
     throw err(`알 수 없는 명령: ${sub}\n` + HELP);
@@ -505,4 +587,4 @@ async function cli(argv) {
   finally { for (const k of [...pool.keys()]) if (!k.startsWith('t:')) closeConn(k); }
 }
 
-module.exports = { clearCache, count, history, cancel, names, keys, updateRows, KINDS, listConnections, saveConnection, deleteConnection, findConn, installDriver, driverState, query, test, children, selectAll, cli, err, getSecret };
+module.exports = { hooks, logout, clearCache, count, history, cancel, names, keys, updateRows, KINDS, listConnections, saveConnection, deleteConnection, findConn, installDriver, driverState, query, test, children, selectAll, cli, err, getSecret };

@@ -15,8 +15,10 @@ const envName = (name) => 'SS_SECRET_' + name.toUpperCase().replace(/[^A-Z0-9]/g
 function readAll() { try { const j = JSON.parse(fs.readFileSync(FILE, 'utf8')); return j && typeof j === 'object' ? j : {}; } catch { return {}; } }
 function writeAll(s) {
   fs.mkdirSync(path.dirname(FILE), { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 });
-  try { fs.chmodSync(FILE, 0o600); } catch {}
+  const tmp = FILE + '.tmp-' + process.pid;   // 쓰다 끊겨도 저장된 키가 통째로 사라지지 않게: 임시 파일에 쓰고 바꿔치기
+  fs.writeFileSync(tmp, JSON.stringify(s, null, 2) + '\n', { mode: 0o600 });
+  try { fs.chmodSync(tmp, 0o600); } catch {}
+  fs.renameSync(tmp, FILE);
 }
 function checkName(name) { if (!NAME_RE.test(name || '')) throw err(`잘못된 이름: ${name} (영문/숫자/._- 최대 64자)`); return name; }
 

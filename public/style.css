@@ -1104,6 +1104,17 @@ table.dv.sp td.cd:nth-child(2) { border-right: 1px solid var(--bd); }
 .dlg .btns .sp { flex: 1; }
 .dlg .res { margin-top: 10px; font-size: 12px; white-space: pre-wrap; word-break: break-word; }
 .dlg .res.ok { color: var(--ok); } .dlg .res.err { color: var(--err); }
+/* 확인/입력 대화상자 (uiConfirm / uiPrompt): 화면 위쪽에, 다른 대화상자보다 위에 */
+.dlg-bg:has(> .ask) { align-items: flex-start; padding-top: 16vh; z-index: 70; }
+.dlg.ask { width: min(520px, 92vw); }
+.dlg.ask h3 { overflow-wrap: anywhere; }
+.dlg.ask .ask-body { font-size: 12.5px; color: var(--fg2); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 46vh; overflow: auto; margin: -4px 0 4px; }
+.dlg.ask input { display: block; width: 100%; box-sizing: border-box; margin-top: 8px; padding: 7px 9px; border: 1px solid var(--bd); border-radius: 5px; background: var(--bg3); color: var(--fg); font: 13.5px var(--sans); outline: 0; }
+.dlg.ask input:focus { border-color: var(--accent); }
+.dlg.ask .btns button { padding: 5px 14px; }
+.dlg.ask .btns .go { background: var(--accent); color: var(--bg); border-color: var(--accent); }
+.dlg.ask .btns .go.danger { background: var(--err); border-color: var(--err); color: #fff; }
+.dlg.ask .btns button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .sq { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100%; min-height: 0; }
 .sq { position: relative; }
 .sq-edwrap { flex: none; height: 36%; min-height: 70px; overflow: hidden; border-bottom: 1px solid var(--bd); }

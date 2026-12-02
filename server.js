@@ -9,12 +9,15 @@ const os = require('os');
 const { exec, execFile, spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
 // `ss run …`: 서버를 띄우지 않고 스크립트 레지스트리 CLI 로 동작 (run.js)
-if (process.argv[2] === 'run') { require('./run').cli(process.argv.slice(3)).then((c) => process.exit(c)); return; }
-if (process.argv[2] === 'db') { require('./db').cli(process.argv.slice(3)).then((c) => process.exit(c)); return; }
-if (process.argv[2] === 'secret') { require('./secret').cli(process.argv.slice(3)).then((c) => process.exit(c)); return; }
+// 끝낼 때 process.exit 를 바로 부르면 파이프로 나가는 출력이 64KB 에서 잘린다 (ss run log … | grep). stdout 을 다 내보낸 뒤에 끝낸다
+const cliExit = (c) => { process.exitCode = c; process.stdout.write('', () => process.exit(c)); };
+if (process.argv[2] === 'run') { require('./run').cli(process.argv.slice(3)).then(cliExit); return; }
+if (process.argv[2] === 'db') { require('./db').cli(process.argv.slice(3)).then(cliExit); return; }
+if (process.argv[2] === 'secret') { require('./secret').cli(process.argv.slice(3)).then(cliExit); return; }
 const RUN = require('./run');
 const SECRET = require('./secret');
 const DB = require('./db');
+const isUtf8 = require('buffer').isUtf8 || ((b) => b.equals(Buffer.from(b.toString('utf8'))));   // Node 18.14+
 
 const args = process.argv.slice(2);
 const opt = (name, def) => {
@@ -61,7 +64,7 @@ function installKind() {
   return { kind: 'unknown' };
 }
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
-async function gitStatus(dir) { // 소스 설치: 원격보다 몇 커밋 뒤처졌는지
+async function gitBehind(dir) { // 소스 설치: 원격보다 몇 커밋 뒤처졌는지 (아래의 gitStatus(repo) 와 이름이 같아 덮어써지던 것을 분리)
   try {
     await execP('git', ['-C', dir, 'fetch', '--quiet'], { env: GIT_ENV, timeout: 30000 });
     const up = (await execP('git', ['-C', dir, 'rev-parse', '--abbrev-ref', '@{u}'], { env: GIT_ENV })).trim();
@@ -79,7 +82,7 @@ async function checkUpdate(force) {
     if (r.ok) { const j = await r.json(), latest = String(j.tag_name || '').replace(/^v/, ''); if (/^\d+\.\d+\.\d+/.test(latest)) data = { ...data, latest, available: cmpVer(latest, VERSION) > 0, url: j.html_url || data.url }; }
   } catch {}
   if (ik.kind === 'git') { // 소스 설치는 릴리스가 아니라 main 의 새 커밋을 기준으로 한다
-    const g = await gitStatus(ik.dir);
+    const g = await gitBehind(ik.dir);
     if (g) data = { ...data, behind: g.behind, dirty: g.dirty, available: g.behind > 0 };
   }
   updateCache = { t: Date.now(), data }; return data;
@@ -141,6 +144,7 @@ const readRaw = (req, limit) => new Promise((resolve, reject) => { // 이미지 
 // 내용이 실제로 그 확장자의 이미지인지 확인 (확장자만 바꾼 임의 파일을 막는다)
 function sniffImage(buf, ext) {
   const head = buf.subarray(0, 16);
+  if (head.length < 4) return false;   // 몇 바이트짜리 파일은 이미지가 아니다 (readUInt32BE 가 던지지 않게)
   if (ext === '.png') return head.readUInt32BE(0) === 0x89504e47;
   if (ext === '.jpg' || ext === '.jpeg') return head[0] === 0xff && head[1] === 0xd8;
   if (ext === '.gif') return head.toString('latin1', 0, 4) === 'GIF8';
@@ -343,7 +347,7 @@ async function migrateAssets(root, scope, apply) {
   if (!apply) return summary;
 
   // 1) repo 별로 복사 (같은 내용이 이미 있으면 재사용) 2) 링크 고치기 3) 원본 지우기 (아직 쓰는 참조가 없을 때) 4) 빈 폴더 정리
-  const edits = new Map(), failed = [], removed = []; let moved = 0;
+  const edits = new Map(), failed = [], removed = [], pendingRm = [], badDocs = new Set(); let moved = 0;
   for (const m of moves) {
     try {
       const st = await fsp.stat(m.abs), sha = await hashFile(m.abs), name = sanitizeName(path.basename(m.rel)), done = [];
@@ -361,14 +365,19 @@ async function migrateAssets(root, scope, apply) {
         if (!edits.has(r.doc)) edits.set(r.doc, []);
         edits.get(r.doc).push({ start: r.start, end: r.end, text: r.angle ? link.slice(0, -1) + r.suffix + '>' : link + r.suffix });
       }
-      if (!m.keep && !done.some(([abs]) => abs === m.abs)) { await fsp.unlink(m.abs); removed.push(m.abs); }
+      if (!m.keep && !done.some(([abs]) => abs === m.abs)) pendingRm.push({ abs: m.abs, rel: m.rel, docs: [...m.groups.values()].flatMap((g) => g.list.map((r) => r.doc)) });
       moved++;
     } catch (e) { failed.push({ path: m.rel, reason: e.message }); }
   }
   for (const [doc, list] of edits) {
     let text = docText.get(doc);
     for (const e of list.sort((a, b) => b.start - a.start)) text = text.slice(0, e.start) + e.text + text.slice(e.end);
-    await fsp.writeFile(path.join(root, doc), text);
+    try { await fsp.writeFile(path.join(root, doc), text); } catch (e) { badDocs.add(doc); failed.push({ path: doc, reason: '링크를 고치지 못했습니다: ' + e.message }); }
+  }
+  // 원본은 그것을 가리키던 문서의 링크를 모두 고친 뒤에만 지운다 (문서를 못 쓰면 옛 링크가 계속 살아 있도록)
+  for (const r of pendingRm) {
+    if (r.docs.some((d) => badDocs.has(d))) continue;
+    try { await fsp.unlink(r.abs); removed.push(r.abs); } catch (e) { failed.push({ path: r.rel, reason: e.message }); }
   }
   for (const d of [...new Set(removed.map((f) => path.dirname(f)))].sort((a, b) => b.length - a.length)) { // 비었으면 위로 올라가며 지운다 (images · files · assets · .ss · 날짜 폴더만)
     for (let cur = d; cur.startsWith(root + path.sep) && LEFTOVER_DIR(path.basename(cur)); cur = path.dirname(cur)) {
@@ -589,6 +598,8 @@ async function pruneThumbs() { // 캐시가 800MB 를 넘으면 오래된 것부
 }
 const MEDIA_MIME = { '.pdf': 'application/pdf', '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.ogv': 'video/ogg',
   '.mp3': 'audio/mpeg', '.m4a': 'audio/mp4', '.aac': 'audio/aac', '.wav': 'audio/wav', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg', '.opus': 'audio/ogg' };
+// 받는 쪽이 중간에 끊으면(영상 탐색, 탭 닫기) pipe 는 읽는 쪽을 닫지 않는다 → 파일 디스크립터가 샌다
+const pipeFile = (rs, res) => { res.on('close', () => rs.destroy()); return rs.on('error', () => res.destroy()).pipe(res); };
 function sendFile(req, res, abs, type, st, extra = {}) { // ETag 로 재검증(304) + 스트리밍 (큰 이미지를 통째로 메모리에 올리지 않는다). Range(206): 영상·음악 탐색
   const etag = `W/"${st.size}-${Math.round(st.mtimeMs)}"`;
   const headers = { ETag: etag, 'Cache-Control': 'no-cache', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes', ...extra };
@@ -598,10 +609,10 @@ function sendFile(req, res, abs, type, st, extra = {}) { // ETag 로 재검증(3
     let a = m[1] ? +m[1] : Math.max(0, st.size - +m[2]), b = m[1] && m[2] ? Math.min(+m[2], st.size - 1) : st.size - 1;
     if (a > b || a >= st.size) { res.writeHead(416, { 'Content-Range': `bytes */${st.size}`, ...headers }); return res.end(); }
     res.writeHead(206, { 'Content-Type': type, 'Content-Length': b - a + 1, 'Content-Range': `bytes ${a}-${b}/${st.size}`, ...headers });
-    return fs.createReadStream(abs, { start: a, end: b }).on('error', () => res.destroy()).pipe(res);
+    return pipeFile(fs.createReadStream(abs, { start: a, end: b }), res);
   }
   res.writeHead(200, { 'Content-Type': type, 'Content-Length': st.size, ...headers });
-  fs.createReadStream(abs).on('error', () => res.destroy()).pipe(res);
+  pipeFile(fs.createReadStream(abs), res);
 }
 
 // ───────── 업데이트 적용 ─────────
@@ -705,6 +716,8 @@ function broadcast(root, paths) { // paths 가 비어 있으면 '전체 새로�
   const data = `data: ${JSON.stringify({ paths: paths.slice(0, 500), all: !paths.length || paths.length > 500 })}\n\n`;
   for (const r of set) { try { r.write(data); } catch {} }
 }
+// DB 외부 인증(Trino OAuth2): 로그인이 필요해지면 열려 있는 모든 화면에 알린다 (url = 로그인 주소, null = 끝남)
+DB.hooks.onLogin = (c, url) => { const data = `event: dblogin\ndata: ${JSON.stringify({ id: c.id, name: c.name, url })}\n\n`; for (const set of sseClients.values()) for (const r of set) { try { r.write(data); } catch {} } };
 function getIndex(root) {
   let ix = indexes.get(root);
   if (ix) { indexes.delete(root); indexes.set(root, ix); return ix; } // LRU
@@ -730,7 +743,7 @@ function rebuild(root, ix) { // 전체 스캔 (최초 / 변경이 너무 많을 
   if (ix.building) return ix.building;
   ix.pending.clear();
   ix.building = walkAll(root)
-    .then((r) => { ix.set = new Set(r.files); ix.arr = null; ix.mt = null; ix.truncated = r.truncated; ix.ready = true; ix.ts = Date.now(); })
+    .then((r) => { ix.set = new Set(r.files); ix.arr = null; ix.mt = null; ix.heads = null; ix.truncated = r.truncated; ix.ready = true; ix.ts = Date.now(); })
     .catch(() => {})
     .finally(() => { ix.building = null; });
   return ix.building;
@@ -897,6 +910,7 @@ function searchRg(root, o, signal) {
     const stop = () => { try { child.kill(); } catch {} };
     signal.addEventListener('abort', stop);
     child.stderr.on('data', (d) => { err += d; });
+    child.stdout.setEncoding('utf8');   // 한글이 조각 경계에서 잘려 깨지지 않게
     child.stdout.on('data', (d) => {
       buf += d; const lines = buf.split('\n'); buf = lines.pop();
       for (const l of lines) {
@@ -911,7 +925,8 @@ function searchRg(root, o, signal) {
       }
     });
     child.on('close', (code) => {
-      if (code > 1 && !truncated && !signal.aborted) return reject(httpError(400, err.trim().split('\n')[0] || 'search failed'));
+      // rg 는 읽을 수 없는 폴더가 하나만 있어도 2 로 끝난다 — 찾은 결과가 있으면 버리지 않는다
+      if (code > 1 && !truncated && !signal.aborted && !byPath.size) return reject(httpError(400, err.trim().split('\n')[0] || 'search failed'));
       resolve({ results: [...byPath].map(([p, m]) => ({ path: p, matches: m })), matches, truncated, engine: 'rg' });
     });
     child.on('error', reject);
@@ -1367,9 +1382,10 @@ async function api(req, res, url, root) {
     }
     case 'GET /api/run/stream': { // 실행 출력 (SSE): 지금까지의 출력 → 이어서 실시간 → end
       const id = url.searchParams.get('id') || '', job = RUN.jobs.get(id);
+      const old = job ? '' : RUN.readLog(id);   // 잘못된 id 는 헤더를 보내기 전에 400 으로 끝낸다
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
       const ev = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
-      if (!job) { ev('data', RUN.readLog(id)); ev('end', { code: null, gone: true }); return res.end(); }
+      if (!job) { ev('data', old); ev('end', { code: null, gone: true }); return res.end(); }
       if (job.buf) ev('data', job.buf);
       if (job.endedAt) { ev('end', { code: job.code, signal: job.signal, ms: job.endedAt - job.startedAt }); return res.end(); }
       const onData = (s) => ev('data', s), onEnd = (r) => { ev('end', { ...r, ms: job.endedAt - job.startedAt }); res.end(); };
@@ -1443,6 +1459,8 @@ async function api(req, res, url, root) {
     }
     case 'GET /api/db/history':
       return send(res, 200, { items: DB.history({ id: url.searchParams.get('id') || undefined, q: url.searchParams.get('q') || undefined, limit: url.searchParams.get('limit') || 100 }) });
+    case 'POST /api/db/logout': // 외부 인증 토큰 삭제 → 다음 쿼리 때 브라우저로 다시 로그인
+      return send(res, 200, DB.logout(JSON.parse(await readBody(req)).id));
     case 'POST /api/db/cancel':
       return send(res, 200, await DB.cancel(JSON.parse(await readBody(req)).id));
     case 'GET /api/db/names':
@@ -1720,7 +1738,7 @@ async function api(req, res, url, root) {
       if (st.size > MAX_SIZE) throw httpError(413, 'file too large (>5MB)');
       const buf = await fsp.readFile(abs);
       if (isEncPath(abs)) return send(res, 200, { content: st.size ? await decryptDoc(buf, passOf(req)) : '', mtime: st.mtimeMs, size: st.size });
-      if (buf.subarray(0, 8000).includes(0)) throw httpError(415, 'binary file');
+      if (buf.subarray(0, 8000).includes(0) || !isUtf8(buf)) throw httpError(415, 'binary file');   // UTF-8 이 아닌 글자 파일(CP949 등)을 열어 저장하면 글자가 전부 깨진 채 덮어써진다 → 편집기로 열지 않는다
       return send(res, 200, { content: buf.toString('utf8'), mtime: st.mtimeMs, size: st.size });
     }
     case 'PUT /api/file': {
@@ -1745,7 +1763,7 @@ async function api(req, res, url, root) {
       if (st.size > MAX_SIZE) throw httpError(413, 'file too large (>5MB)');
       if (fs.existsSync(dest)) throw httpError(409, 'target exists');
       const buf = await fsp.readFile(abs);
-      if (buf.subarray(0, 8000).includes(0)) throw httpError(415, 'binary file');
+      if (buf.subarray(0, 8000).includes(0) || !isUtf8(buf)) throw httpError(415, 'UTF-8 글자 파일만 암호화할 수 있습니다');
       const enc = await encryptDoc(buf.toString('utf8'), pass);
       if (await decryptDoc(enc, pass) !== buf.toString('utf8')) throw httpError(500, '암호화 검증 실패');
       await writeAtomic(dest, enc); await fsp.rm(abs); markDirty(root);
@@ -1787,7 +1805,8 @@ async function api(req, res, url, root) {
     case 'POST /api/rename': {
       const { to } = JSON.parse(await readBody(req));
       const from = resolveSafe(root, p), dest = resolveSafe(root, to);
-      if (fs.existsSync(dest)) throw httpError(409, 'target exists');
+      const same = (a, b) => { try { const x = fs.statSync(a), y = fs.statSync(b); return x.ino === y.ino && x.dev === y.dev; } catch { return false; } };
+      if (fs.existsSync(dest) && !(from.toLowerCase() === dest.toLowerCase() && same(from, dest))) throw httpError(409, 'target exists');   // readme.md → README.md (대소문자만 바꾸기)는 같은 파일이다
       if (isEncPath(from) !== isEncPath(dest)) throw httpError(400, '.enc 는 이름 변경으로 붙이거나 뗄 수 없습니다 (암호화 / 암호 해제 메뉴를 쓰세요)');
       await fsp.rename(from, dest); markDirty(root);
       return send(res, 200, { ok: true });
@@ -1822,6 +1841,9 @@ const server = http.createServer(async (req, res) => {
     // DNS rebinding / 타 사이트에서의 요청 방지
     const host = (req.headers.host || '').replace(/:\d+$/, '');
     if (!['127.0.0.1', 'localhost', '[::1]', HOST].includes(host)) throw httpError(403, 'bad host');
+    // GET 은 X-SS 헤더 없이도 받으므로(EventSource·<img> 는 헤더를 못 붙인다), 다른 사이트의 페이지가 <img src="http://127.0.0.1:4000/api/…?root=/"> 로 색인·git 을 돌리게 할 수 있었다. 브라우저가 붙이는 Sec-Fetch-Site 로 막는다 (없으면 CLI/구형 브라우저 → 통과)
+    const sfs = req.headers['sec-fetch-site'];
+    if (sfs && sfs !== 'same-origin' && sfs !== 'none' && (url.pathname.startsWith('/api/') || url.pathname === '/raw' || url.pathname === '/thumb')) throw httpError(403, 'cross-site request');
     if (url.pathname === '/raw' || url.pathname === '/thumb') { // 이미지: 원본 / 화면용 축소본
       const abs = resolveSafe(rootOf(req, url), url.searchParams.get('path') || '');
       const ext = path.extname(abs).toLowerCase(), img = IMG_MIME[ext];
@@ -1851,6 +1873,7 @@ const server = http.createServer(async (req, res) => {
     await serveStatic(res, decodeURIComponent(url.pathname));
   } catch (e) {
     const status = e.status || (e.code === 'ENOENT' ? 404 : 500);
+    if (res.headersSent) return res.destroy();   // 이미 응답을 시작했으면 다시 쓸 수 없다 (쓰면 ERR_HTTP_HEADERS_SENT 로 서버가 죽는다)
     send(res, status, { error: e.message, ...(typeof e.code === 'string' && /^(NO_DRIVER|READ_ONLY)$/.test(e.code) ? { code: e.code } : {}) });
   }
 });
