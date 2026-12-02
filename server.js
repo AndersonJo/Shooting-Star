@@ -170,7 +170,7 @@ function sniffImage(buf, ext) {
 // 기준 폴더 = 문서가 속한 git repo 루트 (push 할 때 문서와 함께 올라가도록). 문서 폴더에서 위로 올라가며
 // .ss/assets 가 이미 있거나 .git 이 있는 가장 가까운 폴더, repo 가 아니면 워크스페이스 루트. (프로젝트의 assets/ 와 섞이지 않게 .ss/ 아래)
 // 메모(~/.shooting-star/memos)는 따로: memos/images/ · memos/files/ (날짜 폴더 없음)
-// 기존 문서 옆 images/ 링크는 그대로 동작한다 (상대 경로라 렌더러는 바뀌지 않음). /api/assets/migrate 로 옮길 수 있다.
+// 기존 문서 옆 images/ 링크는 그대로 동작한다 (상대 경로라 렌더러는 바뀌지 않음).
 const ASSETS = '.ss/assets', UPLOAD_MAX = 2 * 1024 * 1048576, UPLOAD_IMG_EXT = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.avif', '.svg', '.bmp']);
 const isMemoRoot = (root) => { try { return root === fs.realpathSync(MEMO_DIR); } catch { return false; } };
 const dayStamp = (d = new Date()) => `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
@@ -249,154 +249,6 @@ async function uploadAttachment(req, root, docRel, rawName) {
   const dir = assetDir(root, docDir, isImg ? 'images' : 'files');
   const { abs, reused } = await placeFile(tmp, dir, name, { size, sha, siblings: (await datedSiblings(dir)).filter((d) => d !== dir) });
   return { path: posixRel(root, abs), link: posixRel(docDir, abs), name: path.basename(abs), kind: isImg ? 'image' : 'file', size, reused };
-}
-
-// ───────── 기존 문서 옆 images/ → assets/images/ 로 옮기기 ─────────
-// 마크다운 문서들의 링크(![](…), [](…), [id]: …, <img src>, <a href> 등)를 모두 찾아,
-// 모든 참조를 바꿀 수 있는 이미지만 옮기고 링크를 고친다. 바꿀 수 없으면(다른 종류 파일이 참조, 암호화 문서가 있는 폴더 …) 그대로 둔다.
-const LINK_RES = [
-  /\]\(\s*(<[^>\n]*>|[^)\s]+)(?:\s+(?:"[^"\n]*"|'[^'\n]*'|\([^)\n]*\)))?\s*\)/gd,             // [글](대상 "제목") / ![](대상)
-  /^ {0,3}\[[^\]\n]+\]:[ \t]*(<[^>\n]*>|\S+)/gmd,                                              // [id]: 대상
-  /<(?:img|a|source|video|audio|embed|iframe)\b[^>]*?\b(?:src|href)\s*=\s*(?:"([^"\n]*)"|'([^'\n]*)')/gid,   // HTML
-];
-function maskCode(text) { // 코드 블록·인라인 코드 안은 링크로 보지 않도록 같은 길이의 공백으로 가린다
-  const blank = (s) => s.replace(/[^\n]/g, ' ');
-  let out = '', fence = null, buf = '';
-  for (const line of text.split(/(?<=\n)/)) {
-    const f = line.match(/^ {0,3}(`{3,}|~{3,})/);
-    if (fence) { buf += blank(line); if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !line.trim().slice(f[1].length).trim()) { out += buf; buf = ''; fence = null; } continue; }
-    if (f) { fence = f[1]; buf = blank(line); continue; }
-    out += line;
-  }
-  out += fence ? buf : '';
-  return out.replace(/(`+)([^`\n]|[^`\n][\s\S]*?[^`])\1(?!`)/g, (m) => blank(m));
-}
-function findLinks(text) { // → [{ start, end, target }] (start/end: 원문에서 대상 문자열 위치, <> 포함)
-  const masked = maskCode(text), out = [];
-  for (const re of LINK_RES) {
-    re.lastIndex = 0; let m;
-    while ((m = re.exec(masked))) {
-      const ix = m.indices[1] || m.indices[2]; if (!ix) continue;
-      out.push({ start: ix[0], end: ix[1], target: text.slice(ix[0], ix[1]) });
-    }
-  }
-  return out.sort((a, b) => a.start - b.start);
-}
-function linkTarget(raw) { // → { pathPart, suffix, angle } | null (웹 주소·절대경로·앵커는 제외)
-  const angle = raw.startsWith('<') && raw.endsWith('>'); let s = angle ? raw.slice(1, -1) : raw;
-  if (!s || /^[a-z][a-z0-9+.-]*:|^\/\/|^\/|^#/i.test(s)) return null;
-  const cut = s.search(/[?#]/), pathPart = cut < 0 ? s : s.slice(0, cut), suffix = cut < 0 ? '' : s.slice(cut);
-  let dec = pathPart; try { dec = decodeURI(pathPart); } catch {}
-  return { dec, suffix, angle };
-}
-const encLink = (p, angle) => (angle ? `<${p}>` : p.replace(/%/g, '%25').replace(/ /g, '%20').replace(/\(/g, '%28').replace(/\)/g, '%29').replace(/</g, '%3C').replace(/>/g, '%3E'));
-// 옮길 대상: ① 문서 옆 images/ (예전 방식) ② 날짜 폴더 첨부 assets/(images|files)/YYYYMMDD/ · .ss/assets/… 가 문서의 repo 밖에 있는 것 (이전 버전이 워크스페이스 루트에 둔 것)
-const isLegacyImg = (rel) => { const segs = rel.split('/'); if (segs.includes('.ss')) return null; const i = segs.lastIndexOf('images', segs.length - 2); return i >= 0 && segs[i - 1] !== 'assets' ? segs.slice(0, i + 1).join('/') : null; };   // 프로젝트의 assets/images/… 는 건드리지 않는다
-const DATED_RE = /(?:^|\/)(\.ss\/)?assets\/(images|files)\/(\d{8})\/[^/]+$/;
-const LEFTOVER_DIR = (n) => ['images', 'files', 'assets', '.ss'].includes(n) || /^\d{8}$/.test(n);
-async function migrateAssets(root, scope, apply) {
-  const ix = getIndex(root); if (!ix.ready) await ix.building;
-  if (ix.pending.size) { clearTimeout(ix.timer); await flush(root, ix); }   // 방금 생긴 파일까지 보고 판단한다
-  const files = indexFiles(ix), fileSet = new Set(files);
-  const inScope = (rel) => !scope || rel === scope || rel.startsWith(scope + '/');
-  const mdDocs = files.filter((f) => MD_EXT.has(path.extname(f).slice(1).toLowerCase()));
-  const encDirs = new Set(files.filter((f) => f.endsWith('.enc')).map((f) => path.posix.dirname(f)));
-  const refs = new Map(), docText = new Map(), baseCache = new Map();   // 파일 rel → [{ doc, start, end, suffix, angle }]
-  const docBase = (doc) => { const d = path.dirname(path.join(root, doc)); if (!baseCache.has(d)) baseCache.set(d, assetBase(root, d)); return baseCache.get(d); };
-  for (const doc of mdDocs) {
-    let text; try { const abs = path.join(root, doc); if ((await fsp.stat(abs)).size > 4 * 1048576) continue; text = await fsp.readFile(abs, 'utf8'); } catch { continue; }
-    const dir = path.posix.dirname(doc) === '.' ? '' : path.posix.dirname(doc);
-    for (const l of findLinks(text)) {
-      const t = linkTarget(l.target); if (!t) continue;
-      const rel = path.posix.normalize((dir ? dir + '/' : '') + t.dec);
-      if (rel.startsWith('..') || !fileSet.has(rel) || !(isLegacyImg(rel) || DATED_RE.test(rel))) continue;
-      if (!refs.has(rel)) refs.set(rel, []);
-      refs.get(rel).push({ doc, start: l.start, end: l.end, suffix: t.suffix, angle: t.angle });
-      docText.set(doc, text);
-    }
-  }
-  // 파일마다: 참조하는 문서의 repo 별로 목적지를 정한다. 이미 제자리인 참조는 그대로 (그 경우 원본도 남긴다)
-  const work = [];
-  for (const [rel, list] of refs) {
-    if (!inScope(rel) && !list.some((r) => inScope(r.doc))) continue;
-    const abs = path.join(root, rel), dm = DATED_RE.exec(rel), groups = new Map(); let keep = false;
-    for (const r of list) {
-      const base = docBase(r.doc), home = path.join(base, ASSETS) + path.sep;
-      if (dm && (abs.startsWith(home) || (!dm[1] && abs.startsWith(base + path.sep)))) { keep = true; continue; }   // 이미 그 repo 의 .ss/assets 안, 또는 repo 안에 있는 예전 assets/ (push 에 문제 없음)
-      const kind = dm ? dm[2] : 'images';
-      if (!groups.has(base)) groups.set(base, { kind, list: [] });
-      groups.get(base).list.push(r);
-    }
-    if (groups.size) work.push({ rel, abs, date: dm?.[3] || null, groups, keep });
-  }
-  const skipped = [], moves = [];
-  // 원본을 지울 파일: 마크다운이 아닌 텍스트 파일(html 등)이 이름을 언급하면 링크를 고칠 수 없으니 옮기지 않는다
-  const names = new Map(); for (const w of work) if (!w.keep) { const b = path.posix.basename(w.rel); if (!names.has(b)) names.set(b, []); names.get(b).push(w.rel); }
-  const mentioned = new Map();
-  if (names.size) {
-    const re = new RegExp([...names.keys()].map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|'), 'g');
-    const others = files.filter((f) => { const e = path.extname(f).slice(1).toLowerCase(); return !MD_EXT.has(e) && !BINARY_EXT.has(e) && !IMG_MIME['.' + e] && !f.endsWith('.enc'); }).slice(0, 30000);
-    await mapLimit(others, 16, async (f) => {
-      try { const abs = path.join(root, f); if ((await fsp.stat(abs)).size > 1048576) return; const buf = await fsp.readFile(abs); if (buf.subarray(0, 4000).includes(0)) return;
-        for (const m of buf.toString('utf8').matchAll(re)) for (const rel of names.get(m[0]) || []) if (!mentioned.has(rel)) mentioned.set(rel, f);
-      } catch {}
-    });
-  }
-  const unref = files.filter((f) => isLegacyImg(f) && inScope(f) && IMG_MIME[path.extname(f).toLowerCase()] && !refs.has(f)).length;
-  for (const w of work) {
-    if (!w.keep) {
-      const lg = isLegacyImg(w.rel), dirs = [...(lg ? [path.posix.dirname(lg)] : []), ...[...w.groups.values()].flatMap((g) => g.list.map((r) => path.posix.dirname(r.doc)))];
-      if (dirs.some((d) => encDirs.has(d))) { skipped.push({ path: w.rel, reason: '암호화 문서가 있는 폴더 (참조를 확인할 수 없음)' }); continue; }
-      if (mentioned.has(w.rel)) { skipped.push({ path: w.rel, reason: `다른 파일에서 언급: ${mentioned.get(w.rel)}` }); continue; }
-    }
-    moves.push(w);
-  }
-  const bytes = (await Promise.all(moves.map((m) => fsp.stat(m.abs).then((s) => s.size, () => 0)))).reduce((a, b) => a + b, 0);
-  const docCount = new Map(); for (const m of moves) for (const g of m.groups.values()) for (const r of g.list) docCount.set(r.doc, (docCount.get(r.doc) || 0) + 1);
-  const repos = new Set(); for (const m of moves) for (const b of m.groups.keys()) repos.add(posixRel(root, b) || '.');
-  const summary = { files: moves.length, bytes, docs: [...docCount].map(([p, n]) => ({ path: p, links: n })), repos: [...repos], skipped, unreferenced: unref };
-  if (!apply) return summary;
-
-  // 1) repo 별로 복사 (같은 내용이 이미 있으면 재사용) 2) 링크 고치기 3) 원본 지우기 (아직 쓰는 참조가 없을 때) 4) 빈 폴더 정리
-  const edits = new Map(), failed = [], removed = [], pendingRm = [], badDocs = new Set(); let moved = 0;
-  for (const m of moves) {
-    try {
-      const st = await fsp.stat(m.abs), sha = await hashFile(m.abs), name = sanitizeName(path.basename(m.rel)), done = [];
-      for (const [base, g] of m.groups) {
-        const dir = path.join(base, ASSETS, g.kind, m.date || dayStamp(st.mtime));
-        await fsp.mkdir(dir, { recursive: true });
-        const tmp = path.join(dir, `.ss-move-${crypto.randomBytes(6).toString('hex')}`);
-        await fsp.copyFile(m.abs, tmp);
-        const { abs } = await placeFile(tmp, dir, name, { size: st.size, sha, siblings: [dir, ...(await datedSiblings(dir))] });
-        await fsp.utimes(abs, st.atime, st.mtime).catch(() => {});
-        done.push([abs, g.list]);
-      }
-      for (const [abs, list] of done) for (const r of list) {
-        const link = encLink(posixRel(path.dirname(path.join(root, r.doc)), abs), r.angle);
-        if (!edits.has(r.doc)) edits.set(r.doc, []);
-        edits.get(r.doc).push({ start: r.start, end: r.end, text: r.angle ? link.slice(0, -1) + r.suffix + '>' : link + r.suffix });
-      }
-      if (!m.keep && !done.some(([abs]) => abs === m.abs)) pendingRm.push({ abs: m.abs, rel: m.rel, docs: [...m.groups.values()].flatMap((g) => g.list.map((r) => r.doc)) });
-      moved++;
-    } catch (e) { failed.push({ path: m.rel, reason: e.message }); }
-  }
-  for (const [doc, list] of edits) {
-    let text = docText.get(doc);
-    for (const e of list.sort((a, b) => b.start - a.start)) text = text.slice(0, e.start) + e.text + text.slice(e.end);
-    try { await fsp.writeFile(path.join(root, doc), text); } catch (e) { badDocs.add(doc); failed.push({ path: doc, reason: '링크를 고치지 못했습니다: ' + e.message }); }
-  }
-  // 원본은 그것을 가리키던 문서의 링크를 모두 고친 뒤에만 지운다 (문서를 못 쓰면 옛 링크가 계속 살아 있도록)
-  for (const r of pendingRm) {
-    if (r.docs.some((d) => badDocs.has(d))) continue;
-    try { await fsp.unlink(r.abs); removed.push(r.abs); } catch (e) { failed.push({ path: r.rel, reason: e.message }); }
-  }
-  for (const d of [...new Set(removed.map((f) => path.dirname(f)))].sort((a, b) => b.length - a.length)) { // 비었으면 위로 올라가며 지운다 (images · files · assets · .ss · 날짜 폴더만)
-    for (let cur = d; cur.startsWith(root + path.sep) && LEFTOVER_DIR(path.basename(cur)); cur = path.dirname(cur)) {
-      try { const left = (await fsp.readdir(cur)).filter((n) => n !== '.DS_Store'); if (left.length) break; await fsp.rm(cur, { recursive: true }); } catch { break; }
-    }
-  }
-  markDirty(root);
-  return { ...summary, moved, failed };
 }
 
 async function listDir(root, rel) {
@@ -1812,11 +1664,6 @@ async function api(req, res, url, root) {
       const out = {};
       await mapLimit(paths.slice(0, 500), 16, async (rel) => { try { const st = await fsp.stat(resolveSafe(root, rel)); out[rel] = { size: st.size, mtime: st.mtimeMs, dir: st.isDirectory() }; } catch { out[rel] = null; } });
       return send(res, 200, out);
-    }
-    case 'POST /api/assets/migrate': { // 문서 옆 images/ → assets/images/날짜/ (apply=false 면 미리보기만)
-      const { dir = '', apply = false } = JSON.parse((await readBody(req)) || '{}');
-      if (dir) resolveSafe(root, dir);
-      return send(res, 200, await migrateAssets(root, String(dir).replace(/^\/+|\/+$/g, ''), !!apply));
     }
     case 'POST /api/rename': {
       const { to } = JSON.parse(await readBody(req));

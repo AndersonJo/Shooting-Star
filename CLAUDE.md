@@ -8,4 +8,3 @@
 
 ## 첨부 위치
 - 새 첨부: `<repo 루트>/.ss/assets/images/YYYYMMDD/`, `<repo 루트>/.ss/assets/files/YYYYMMDD/` (repo 가 아니면 워크스페이스 루트). 문서에는 문서 기준 상대 링크.
-- 정리 메뉴(트리 우클릭 → 첨부 정리)는 문서 옆 `images/` 와, 이전 버전이 repo 밖(워크스페이스 루트)에 둔 `assets/(images|files)/YYYYMMDD/` 를 각 문서의 repo 안 `.ss/assets/` 로 옮기고 링크를 고친다.
