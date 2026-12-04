@@ -1369,6 +1369,7 @@ $('#tree').addEventListener('contextmenu', (ev) => {
     ['새 폴더…', () => createEntry(baseDir, true)],
     ...(clip || state.platform === 'darwin' ? (() => { const dest = baseDir ? state.root + '/' + baseDir : state.root, M = modKey(); return [['붙여넣기\t' + M + 'V', () => clipPaste(dest)], ['여기로 이동\t' + M + '⌥V', () => clipPaste(dest, true)]]; })() : []),
     ...(row ? [[favs.includes(favKey(p, isDir)) ? '즐겨찾기에서 제거' : '★ 즐겨찾기에 추가', () => toggleFavDir(favKey(p, isDir))]] : []),
+    ...(row ? [['★ collection 에 넣기', null, '', favColMenu(favKey(p, isDir), favColOf(favKey(p, isDir)))]] : []),
     [isDir ? `${FM}에서 열기` : `${FM}에서 보기`, () => revealPath(p, 'reveal')],
     ...(isDir ? [['🖼 이미지 갤러리로 보기', () => openGallery(p ? state.root + '/' + p : state.root)]] : []),
   ];
@@ -5090,16 +5091,26 @@ const pk = { items: [], sel: 0, dir: '', mode: 'dir' };
 // 즐겨찾기 폴더 (서버의 ~/.config/shooting-star/favorites.json 에 저장)
 // 파일은 'f:' + 절대경로, 폴더는 절대경로 그대로 저장한다
 let favs = [];
+// collection (즐겨찾기 묶음, fav-collections.json): cols = [{ id, name, parent }] — 2단계까지만 (parent 가 있는 것 아래에는 더 못 만든다), where = { 즐겨찾기 키: collection id }
+// 항목 순서는 favs 의 순서를 그대로 따른다 (collection 안에서도), collection 끼리의 순서는 cols 의 순서
+let favCols = { cols: [], where: {} };
 const favKey = (rel, isDir) => (isDir ? '' : 'f:') + state.root + '/' + rel;
 const loadFavs = async () => {
   try { favs = await api('GET', 'favorites'); } catch { favs = []; }
+  try { const d = await api('GET', 'fav-collections'); favCols = { cols: d.cols || [], where: d.where || {} }; } catch { favCols = { cols: [], where: {} }; }
   if (!store.get('favsOrdered', false)) { // 한 번만: 예전(새 항목이 맨 앞) 순서를 기본 순서(폴더 → 파일)로 바꿔 둔다. 이후로는 사용자가 정한 순서를 지킨다
     store.set('favsOrdered', true);
     const o = favDefaultOrder(favs); if (o.join('\n') !== favs.join('\n')) { favs = o; return saveFavs(); }
   }
   drawFavBtn();
 };
-const saveFavs = async () => { await api('PUT', 'favorites', {}, { list: favs }); drawFavBtn(); };
+const favColStale = () => { const ids = new Set(favCols.cols.map((c) => c.id)); return Object.keys(favCols.where).filter((k) => !favs.includes(k) || !ids.has(favCols.where[k])); };
+const saveFavCols = async () => { for (const k of favColStale()) delete favCols.where[k]; await api('PUT', 'fav-collections', {}, favCols); drawFavBtn(); };
+const saveFavs = async () => {
+  await api('PUT', 'favorites', {}, { list: favs });
+  if (favColStale().length) return saveFavCols();   // 즐겨찾기에서 빠진 항목은 collection 에서도 지운다
+  drawFavBtn();
+};
 function drawFavBtn() {
   const on = favs.includes(state.root), b = $('#btn-fav');
   b.textContent = on ? '★' : '☆'; b.style.color = on ? 'var(--star)' : '';
@@ -5119,59 +5130,160 @@ function panelHead(id, cls, label, extra, onToggle) {
 const favIsFile = (k) => k.startsWith('f:');
 const favName = (k) => (favIsFile(k) ? k.slice(2) : k).split('/').filter(Boolean).at(-1) || '/';
 const favDefaultOrder = (list) => [...list].sort((a, b) => favIsFile(a) - favIsFile(b) || favName(a).localeCompare(favName(b), undefined, { numeric: true, sensitivity: 'base' }) || a.localeCompare(b));
-// 사이드바 상단의 즐겨찾기 목록 (접기/펼치기 · 드래그로 순서 바꾸기 · ⇅ 로 기본 순서)
-const favDrag = { key: null };
+// collection 도우미
+const favColById = (id) => favCols.cols.find((c) => c.id === id) || null;
+const favColOf = (key) => favColById(favCols.where[key])?.id ?? null;   // 이 항목이 든 collection (없으면 null = 맨 바깥)
+const favColKids = (id) => favCols.cols.filter((c) => c.parent === id);
+const favColLabel = (c) => (c.parent ? (favColById(c.parent)?.name || '?') + ' / ' : '') + c.name;
+const favColList = () => favColKids(null).flatMap((c) => [c, ...favColKids(c.id)]);   // 화면 순서대로 (상위 → 그 하위들)
+async function favNewCol(parent = null) {   // → 만든 collection (취소하면 null)
+  const name = (await uiPrompt(parent ? `'${favColById(parent)?.name}' 안에 만들 collection 이름` : '새 collection 이름') || '').trim();
+  if (!name) return null;
+  const c = { id: 'c' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6), name, parent };
+  favCols.cols.push(c); store.set('fold:favcol:' + c.id, true); if (parent) store.set('fold:favcol:' + parent, true);
+  await saveFavCols(); return c;
+}
+async function favMoveTo(key, colId) {   // 항목을 collection 으로 (colId 가 null 이면 밖으로). 즐겨찾기에 없던 것이면 추가도 한다
+  if (!favs.includes(key)) { const i = favIsFile(key) ? favs.length : favs.findIndex(favIsFile); favs = [...favs]; favs.splice(i < 0 ? favs.length : i, 0, key); await api('PUT', 'favorites', {}, { list: favs }); }
+  if (colId) { favCols.where[key] = colId; store.set('fold:favcol:' + colId, true); const up = favColById(colId)?.parent; if (up) store.set('fold:favcol:' + up, true); }
+  else delete favCols.where[key];
+  await saveFavCols();
+}
+// '어느 collection 으로' 하위 메뉴: 모든 collection + 새로 만들기 (cur: 지금 들어 있는 곳 — 목록에서 뺀다)
+const favColMenu = (key, cur) => [
+  ...favColList().filter((c) => c.id !== cur).map((c) => [favColLabel(c), () => favMoveTo(key, c.id)]),
+  ...(favCols.cols.length ? [['-']] : []),
+  ['새 collection…', async () => { const c = await favNewCol(); if (c) await favMoveTo(key, c.id); }],
+];
+async function favDeleteCol(c) {
+  const kids = favColKids(c.id), gone = new Set([c.id, ...kids.map((k) => k.id)]);
+  const n = Object.values(favCols.where).filter((v) => gone.has(v)).length;
+  if (!await uiConfirm(`collection '${c.name}' 을(를) 지울까요?\n${kids.length ? `안의 collection ${kids.length}개도 같이 지워집니다. ` : ''}${n ? `들어 있던 즐겨찾기 ${n}개는 지워지지 않고 ${c.parent ? `'${favColById(c.parent)?.name}'` : '바깥'}(으)로 나옵니다.` : ''}`, { ok: '지우기', danger: true })) return;
+  for (const [k, v] of Object.entries(favCols.where)) if (gone.has(v)) { if (c.parent) favCols.where[k] = c.parent; else delete favCols.where[k]; }
+  favCols.cols = favCols.cols.filter((x) => !gone.has(x.id));
+  await saveFavCols();
+}
+// 사이드바 상단의 즐겨찾기 목록 (접기/펼치기 · 드래그로 순서 바꾸기/collection 에 넣기 · ⇅ 로 기본 순서 · ＋ 로 collection 만들기)
+const favDrag = { key: null, col: null };
 function drawFavList() {
   const box = $('#favs');
   const sortBtn = el('button', { className: 'sh-btn', textContent: '⇅', title: '기본 순서로 다시 정렬 (폴더 → 파일, 이름순)' });
   sortBtn.onclick = async (e) => {
     e.stopPropagation();
-    if (!favs.length || !await uiConfirm('즐겨찾기를 기본 순서(폴더 먼저 → 파일, 각각 이름순)로 다시 정렬할까요?\n직접 옮겨 둔 순서는 사라집니다.')) return;
+    if (!favs.length || !await uiConfirm('즐겨찾기를 기본 순서(폴더 먼저 → 파일, 각각 이름순)로 다시 정렬할까요?\n직접 옮겨 둔 순서는 사라집니다. (collection 은 그대로)')) return;
     favs = favDefaultOrder(favs); await saveFavs(); toast('즐겨찾기를 다시 정렬했습니다');
   };
-  const head = panelHead('favs', 'fav-head', '★ 즐겨찾기' + (favs.length ? ` (${favs.length})` : ''), favs.length > 1 ? [sortBtn] : [], drawFavList);
+  const addBtn = el('button', { className: 'sh-btn', textContent: '＋', title: '새 collection (즐겨찾기 묶음) 만들기' });
+  addBtn.onclick = (e) => { e.stopPropagation(); store.set('fold:favs', true); favNewCol(); };
+  const head = panelHead('favs', 'fav-head', '★ 즐겨찾기' + (favs.length ? ` (${favs.length})` : ''), [addBtn, ...(favs.length > 1 ? [sortBtn] : [])], drawFavList);
   if (!foldOpen('favs')) { box.classList.add('folded'); box.replaceChildren(head); return; }
   box.classList.remove('folded');
-  if (!favs.length) {
+  if (!favs.length && !favCols.cols.length) {
     box.replaceChildren(head, el('div', { className: 'fav-empty', textContent: '위의 ☆ 로 현재 폴더 추가 · 파일/폴더 우클릭으로도 추가' }));
     return;
   }
-  const clearMarks = () => box.querySelectorAll('.drop-before,.drop-after').forEach((r) => r.classList.remove('drop-before', 'drop-after'));
-  const rows = favs.map((key) => {
-    const isFile = favIsFile(key), f = isFile ? key.slice(2) : key;
+  const clearMarks = () => box.querySelectorAll('.drop-before,.drop-after,.drop-into').forEach((r) => r.classList.remove('drop-before', 'drop-after', 'drop-into'));
+  const endDrag = () => { favDrag.key = favDrag.col = null; clearMarks(); };
+  const upper = (row, e) => { const r = row.getBoundingClientRect(); return e.clientY < r.top + r.height / 2; };
+  // 머리줄에 놓으면 collection 밖으로
+  head.ondragover = (e) => { if (!favDrag.key || !favColOf(favDrag.key)) return; e.preventDefault(); clearMarks(); head.classList.add('drop-into'); };
+  head.ondrop = async (e) => { if (!favDrag.key) return; e.preventDefault(); const k = favDrag.key; endDrag(); await favMoveTo(k, null); };
+  const itemRow = (key, depth) => {
+    const isFile = favIsFile(key), f = isFile ? key.slice(2) : key, col = favColOf(key);
     const x = el('span', { className: 'fx', textContent: '✕', title: '즐겨찾기에서 제거' });
     x.onclick = async (e) => { e.stopPropagation(); favs = favs.filter((y) => y !== key); await saveFavs(); };
     const segs = f.split('/').filter(Boolean), inside = f.startsWith(state.root + '/');
-    const row = el('div', { className: 'fav' + (f === state.root && !isFile ? ' cur' : ''), draggable: true, title: f + (isFile ? '\n클릭: 파일 열기' : f === state.root ? '' : inside ? '\n클릭: 트리에서 이 폴더로 이동' : '\n클릭: 이 폴더를 워크스페이스로 열기') + '\n드래그: 순서 바꾸기' },
+    const row = el('div', { className: 'fav' + (f === state.root && !isFile ? ' cur' : ''), draggable: true, title: f + (isFile ? '\n클릭: 파일 열기' : f === state.root ? '' : inside ? '\n클릭: 트리에서 이 폴더로 이동' : '\n클릭: 이 폴더를 워크스페이스로 열기') + '\n드래그: 순서 바꾸기 · collection 에 넣기\n우클릭: collection 으로 이동' },
       el('span', { className: 'fn', textContent: (isFile ? '📄 ' : '') + (segs.at(-1) || '/') }), segs.length > 1 ? el('span', { className: 'fp', textContent: segs.at(-2) }) : '', x);   // 같은 이름이 여러 개여도 구분되도록 상위 폴더 이름을 흐리게 덧붙인다
+    row.style.paddingLeft = 18 + depth * 14 + 'px';
     row.onclick = () => {
       if (isFile) openExternal(f);   // 파일: 바로 열기 (워크스페이스 안이면 일반 탭)
       else if (f === state.root) revealInTree('', true);   // 현재 폴더면 트리 맨 위로
       else if (f.startsWith(state.root + '/')) revealInTree(f.slice(state.root.length + 1), true);   // 현재 폴더 안이면 트리에서 바로 그 폴더로 이동 (펼치고 선택)
       else go(f);   // 밖이면 그 폴더를 워크스페이스로 연다
     };
-    // 마우스로 끌어서 순서 바꾸기: 놓는 위치가 행의 위쪽 절반이면 앞, 아래쪽이면 뒤
-    row.ondragstart = (e) => { favDrag.key = key; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/x-ss-fav', key); row.classList.add('dragging'); };
-    row.ondragend = () => { favDrag.key = null; row.classList.remove('dragging'); clearMarks(); };
+    row.oncontextmenu = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      showMenu(e.clientX, e.clientY, [
+        [col ? '다른 collection 으로 이동' : 'collection 으로 이동', null, '', favColMenu(key, col)],
+        ...(col ? [['collection 에서 꺼내기', () => favMoveTo(key, null)]] : []),
+        ['-'],
+        ['즐겨찾기에서 제거', async () => { favs = favs.filter((y) => y !== key); await saveFavs(); }],
+      ]);
+    };
+    // 마우스로 끌어서 순서 바꾸기: 놓는 위치가 행의 위쪽 절반이면 앞, 아래쪽이면 뒤. 다른 collection 의 항목 위에 놓으면 그 collection 으로 들어간다
+    row.ondragstart = (e) => { favDrag.key = key; favDrag.col = null; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/x-ss-fav', key); row.classList.add('dragging'); };
+    row.ondragend = () => { row.classList.remove('dragging'); endDrag(); };
     row.ondragover = (e) => {
       if (!favDrag.key) return;
       e.preventDefault(); e.dataTransfer.dropEffect = 'move';
-      const r = row.getBoundingClientRect(), before = e.clientY < r.top + r.height / 2;
-      clearMarks(); if (favDrag.key !== key) row.classList.add(before ? 'drop-before' : 'drop-after');
+      clearMarks(); if (favDrag.key !== key) row.classList.add(upper(row, e) ? 'drop-before' : 'drop-after');
     };
     row.ondrop = async (e) => {
       if (!favDrag.key) return;
       e.preventDefault();
-      const from = favDrag.key, r = row.getBoundingClientRect(), before = e.clientY < r.top + r.height / 2;
-      favDrag.key = null; clearMarks();
+      const from = favDrag.key, before = upper(row, e);
+      endDrag();
       if (from === key) return;
       const list = favs.filter((y) => y !== from);
       list.splice(list.indexOf(key) + (before ? 0 : 1), 0, from);
-      if (list.join('\n') === favs.join('\n')) return;
-      favs = list; await saveFavs();
+      const moved = favColOf(from) !== col;
+      if (!moved && list.join('\n') === favs.join('\n')) return;
+      if (moved) { if (col) favCols.where[from] = col; else delete favCols.where[from]; }
+      favs = list; await api('PUT', 'favorites', {}, { list: favs });
+      if (moved) await saveFavCols(); else drawFavBtn();
     };
     return row;
-  });
+  };
+  const itemsOf = (id) => favs.filter((k) => favColOf(k) === id);
+  const colRow = (c, depth) => {
+    const open = store.get('fold:favcol:' + c.id, true), kids = favColKids(c.id);
+    const n = favs.filter((k) => { const v = favColOf(k); return v === c.id || kids.some((s) => s.id === v); }).length;
+    const row = el('div', { className: 'fav col', draggable: true, title: `collection: ${favColLabel(c)}\n클릭: 접기/펼치기 · 우클릭: 메뉴\n즐겨찾기를 여기로 끌어다 놓으면 이 안에 들어갑니다` },
+      el('span', { className: 'fc', textContent: open ? '▾' : '▸' }), el('span', { className: 'fn', textContent: c.name }), el('span', { className: 'fp', textContent: String(n) }));
+    row.style.paddingLeft = 6 + depth * 14 + 'px';
+    row.onclick = () => { store.set('fold:favcol:' + c.id, !open); drawFavList(); };
+    row.oncontextmenu = (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const tops = favColKids(null).filter((t) => t.id !== c.id);
+      showMenu(e.clientX, e.clientY, [
+        ...(c.parent ? [] : [['새 하위 collection…', () => favNewCol(c.id)]]),   // 2단계까지만: 하위 collection 아래에는 더 만들지 않는다
+        ['이름 바꾸기…', async () => { const name = (await uiPrompt('collection 이름', c.name) || '').trim(); if (name && name !== c.name) { c.name = name; await saveFavCols(); } }],
+        ...(c.parent ? [['맨 바깥으로 꺼내기', async () => { c.parent = null; await saveFavCols(); }]]
+          : !kids.length && tops.length ? [['다른 collection 안으로 이동', null, '', tops.map((t) => [t.name, async () => { c.parent = t.id; store.set('fold:favcol:' + t.id, true); await saveFavCols(); }])]] : []),
+        ['-'],
+        ['collection 지우기', () => favDeleteCol(c)],
+      ]);
+    };
+    row.ondragstart = (e) => { favDrag.col = c.id; favDrag.key = null; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/x-ss-favcol', c.id); row.classList.add('dragging'); };
+    row.ondragend = () => { row.classList.remove('dragging'); endDrag(); };
+    row.ondragover = (e) => {
+      const d = favDrag.col && favColById(favDrag.col);
+      if (favDrag.key) { e.preventDefault(); clearMarks(); row.classList.add('drop-into'); }   // 항목 → 이 collection 안으로
+      else if (d && d.id !== c.id && d.parent === c.parent) { e.preventDefault(); clearMarks(); row.classList.add(upper(row, e) ? 'drop-before' : 'drop-after'); }   // collection → 같은 단계 안에서 순서 바꾸기
+    };
+    row.ondrop = async (e) => {
+      const key = favDrag.key, d = favDrag.col && favColById(favDrag.col), before = upper(row, e);
+      if (!key && !d) return;
+      e.preventDefault(); endDrag();
+      if (key) { if (favColOf(key) !== c.id) await favMoveTo(key, c.id); return; }
+      if (d.id === c.id || d.parent !== c.parent) return;
+      const list = favCols.cols.filter((x) => x !== d);
+      list.splice(list.indexOf(c) + (before ? 0 : 1), 0, d);
+      favCols.cols = list; await saveFavCols();
+    };
+    return row;
+  };
+  // 그리는 순서: collection 들(하위 collection → 그 안의 항목) → 어디에도 안 든 항목
+  const rows = [];
+  const addCol = (c, depth) => {
+    rows.push(colRow(c, depth));
+    if (!store.get('fold:favcol:' + c.id, true)) return;
+    for (const s of favColKids(c.id)) addCol(s, depth + 1);
+    for (const k of itemsOf(c.id)) rows.push(itemRow(k, depth + 1));
+  };
+  for (const c of favColKids(null)) addCol(c, 0);
+  for (const k of itemsOf(null)) rows.push(itemRow(k, 0));
   box.replaceChildren(head, ...rows);
 }
 async function toggleFavDir(abs) {

@@ -33,6 +33,11 @@ const DEFAULT_ROOT = fs.realpathSync(path.resolve((args[0] || process.cwd()).rep
 const PUBLIC = path.join(__dirname, 'public');
 const FAV_FILE = path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), 'shooting-star', 'favorites.json');
 const readFavs = () => { try { return JSON.parse(fs.readFileSync(FAV_FILE, 'utf8')).filter((x) => typeof x === 'string'); } catch { return []; } };
+// 즐겨찾기 collection (묶음): cols = [{ id, name, parent(없으면 null) }] — 2단계까지만, where = { 즐겨찾기 키: collection id }. 항목 순서는 favorites.json 의 순서를 따른다
+const FAV_COL_FILE = path.join(path.dirname(FAV_FILE), 'fav-collections.json');
+const readFavCols = () => {
+  try { const d = JSON.parse(fs.readFileSync(FAV_COL_FILE, 'utf8')); return { cols: Array.isArray(d.cols) ? d.cols : [], where: d.where && typeof d.where === 'object' ? d.where : {} }; } catch { return { cols: [], where: {} }; }
+};
 const SETTINGS_FILE = path.join(path.dirname(FAV_FILE), 'settings.json');
 const readSettings = () => { try { const s = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); return s && typeof s === 'object' ? s : {}; } catch { return {}; } };
 // 마지막으로 연 폴더가 없을 때의 시작 위치: 설정(defaultRoot) > ~/projects > 홈
@@ -1209,6 +1214,23 @@ async function api(req, res, url, root) {
       if (!Array.isArray(list) || !list.every((x) => typeof x === 'string' && path.isAbsolute(x.replace(/^f:/, '')))) throw httpError(400, 'bad list');
       fs.mkdirSync(path.dirname(FAV_FILE), { recursive: true });
       fs.writeFileSync(FAV_FILE, JSON.stringify([...new Set(list)], null, 2) + '\n');
+      return send(res, 200, { ok: true });
+    }
+    case 'GET /api/fav-collections':
+      return send(res, 200, readFavCols());
+    case 'PUT /api/fav-collections': {
+      const { cols, where } = JSON.parse(await readBody(req));
+      if (!Array.isArray(cols) || !where || typeof where !== 'object' || Array.isArray(where)) throw httpError(400, 'bad collections');
+      const byId = new Map();
+      for (const c of cols) {
+        if (!c || typeof c.id !== 'string' || !c.id || byId.has(c.id) || typeof c.name !== 'string' || !c.name.trim() || !(c.parent === null || typeof c.parent === 'string')) throw httpError(400, 'bad collection');
+        byId.set(c.id, c);
+      }
+      for (const c of cols) if (c.parent !== null && (!byId.has(c.parent) || byId.get(c.parent).parent !== null)) throw httpError(400, 'collections nest 2 levels at most');
+      const out = { cols: cols.map((c) => ({ id: c.id, name: c.name.trim(), parent: c.parent })), where: {} };
+      for (const [k, v] of Object.entries(where)) if (typeof v === 'string' && byId.has(v)) out.where[k] = v;
+      fs.mkdirSync(path.dirname(FAV_COL_FILE), { recursive: true });
+      fs.writeFileSync(FAV_COL_FILE, JSON.stringify(out, null, 2) + '\n');
       return send(res, 200, { ok: true });
     }
     case 'GET /api/run/list':
