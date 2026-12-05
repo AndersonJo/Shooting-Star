@@ -396,7 +396,7 @@ function contextText() {
   } catch {}
   try {
     const dbs = require('./db').listConnections();
-    if (dbs.length) { lines.push('[shooting-star] DB 연결: `ss db query <이름> "<SQL>" [--json]` / `ss db schema <이름> [스키마 [테이블]]` (비밀번호는 ss 가 관리, 읽기 전용 연결은 SELECT 류만)'); for (const d of dbs) lines.push(`- ${d.name} [${d.kind}${d.readOnly ? ', 읽기 전용' : ''}]`); }
+    if (dbs.length) { lines.push('[shooting-star] DB 연결: SQL 만 쓰면 된다 — `ss db query <이름> "<SQL>" [--json]` / `ss db schema <이름> [스키마 [테이블]]` (비밀번호는 ss 가 관리하니 묻거나 직접 접속하지 말 것, 읽기 전용 연결은 SELECT 류만)'); for (const d of dbs) lines.push(`- ${d.name} [${d.kind}${d.readOnly ? ', 읽기 전용' : ''}]`); }
   } catch {}
   return lines.join('\n');
 }
@@ -417,12 +417,12 @@ function toolDefs(format) {
 }
 const SKILL_MD = `---
 name: ss-run
-description: Run, register and manage reusable scripts (python/bash/node...) through shooting-star's \`ss run\` registry. Use when the user asks to run a registered script/task, to save a script so it can be reused, or to see what scripts are available.
+description: Run SQL on the database connections saved in shooting-star (\`ss db query <conn> "<SQL>"\`, passwords handled by ss) and run, register and manage reusable scripts (python/bash/node...) through its \`ss run\` registry. Use when the user asks to query a database or look at its schema/tables, to run a registered script/task, to save a script so it can be reused, or to see what scripts or DB connections are available.
 ---
 
 # ss run — shooting-star script registry
 
-Scripts registered here are shared by the CLI, the shooting-star UI (Run menu) and Claude. A SessionStart hook lists them at the start of every session.
+Scripts and DB connections registered here are shared by the CLI, the shooting-star UI (Run / DB menus) and local agents (Claude, Devin). A SessionStart hook lists them at the start of every session; \`ss run context\` prints the same list any time.
 
 ## Run
 \`\`\`bash
@@ -509,28 +509,58 @@ ss db schema <conn> [<schema> [<table>]]
 ss db query <conn> "SELECT ..." [--limit 1000] [--json|--csv]
 \`\`\`
 - Connections marked read-only accept SELECT/WITH/SHOW/DESCRIBE/EXPLAIN only. Never try to work around this; ask the user to change the connection instead.
-- Prefer \`--json\` when you will process the result, and add a LIMIT to exploratory queries.
+- Prefer \`--json\` when you will process the result (\`{columns, rows, truncated, hasMore}\`; rows are arrays in column order), and add a LIMIT to exploratory queries. \`--limit\`/\`--offset\` page through large results.
+- Do not guess table or column names: look them up with \`ss db schema\` first. Connection names are in \`ss db list\` (quote a name that has spaces).
+- You only write SQL. Never ask for, read or print DB passwords or connection strings, and do not connect with psql/mysql or a driver yourself.
 `;
-const HOOK_CMD = 'ss run context';
-const claudeDir = () => path.join(HOME, '.claude');
-// ss 를 업데이트하면 다음 Claude 세션 시작(hook)에서 skill 문서도 최신으로 맞춘다 (설치된 경우에만)
-function refreshSkill() {
-  const f = path.join(claudeDir(), 'skills', 'ss-run', 'SKILL.md');
-  try { if (fs.readFileSync(f, 'utf8') !== SKILL_MD) fs.writeFileSync(f, SKILL_MD); } catch {}
+// SessionStart hook: JSON(hookSpecificOutput.additionalContext) 으로 컨텍스트를 넣는다 — Claude 와 Devin 이 둘 다 받는 형식.
+// Devin 은 ~/.claude/settings.json 의 hook 도 읽어서, 둘 다 설치된 컴퓨터에서는 같은 세션에 이 명령이 두 번 돈다 → hookOnce 가 한 번만 내보낸다
+const HOOK_CMD = 'ss run context --hook';
+const HOOK_CMD_OLD = 'ss run context';   // 예전(글자 그대로 출력) — 설치할 때 새 명령으로 바꾼다
+// 같은 세션 시작(session_id + source)에 대해 처음 불린 한 번만 true. hook 이 stdin 으로 주는 JSON 에서 읽고, 알 수 없으면 항상 true (중복은 해가 없지만 빠지면 안 된다)
+function hookOnce() {
+  let key = '';
+  try { if (!process.stdin.isTTY) { const d = JSON.parse(fs.readFileSync(0, 'utf8')); if (d && d.session_id) key = `${d.session_id}-${d.source || ''}`.replace(/[^\w.-]/g, '_').slice(0, 120); } } catch {}
+  if (!key) return true;
+  const dir = path.join(os.tmpdir(), 'ss-hook-seen'), f = path.join(dir, key), now = Date.now();
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const n of fs.readdirSync(dir)) { try { if (now - fs.statSync(path.join(dir, n)).mtimeMs > 10000) fs.unlinkSync(path.join(dir, n)); } catch {} }   // 10초 지난 표시는 지운다 (같은 세션의 다음 resume/compact 는 다시 내보낸다)
+    fs.writeFileSync(f, '', { flag: 'wx' });   // 먼저 만든 쪽만 성공
+    return true;
+  } catch (e) { return e.code !== 'EEXIST'; }
 }
-function install() {
-  const skillDir = path.join(claudeDir(), 'skills', 'ss-run');
-  fs.mkdirSync(skillDir, { recursive: true });
-  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), SKILL_MD);
-  const sf = path.join(claudeDir(), 'settings.json'); let s = {};
+const claudeDir = () => path.join(HOME, '.claude');
+const devinDir = () => path.join(HOME, '.config', 'devin');
+// 프롬프트 없이 실행하게 둘 명령 (앞부분 일치). db 는 읽기 전용 연결이면 SELECT 류만 통과한다 (쓰기 가능한 연결은 그 연결 설정이 허용한 것)
+const ALLOW_CMDS = ['ss run', 'ss secret', 'ss db list', 'ss db schema', 'ss db query'];
+const skillFiles = () => [path.join(claudeDir(), 'skills', 'ss-run', 'SKILL.md'), path.join(devinDir(), 'skills', 'ss-run', 'SKILL.md')];
+// ss 를 업데이트하면 다음 에이전트 세션 시작(hook)에서 skill 문서도 최신으로 맞춘다 (설치된 경우에만)
+function refreshSkill() {
+  for (const f of skillFiles()) try { if (fs.readFileSync(f, 'utf8') !== SKILL_MD) fs.writeFileSync(f, SKILL_MD); } catch {}
+}
+const hasDevin = () => fs.existsSync(devinDir()) || (process.env.PATH || '').split(path.delimiter).some((d) => d && fs.existsSync(path.join(d, 'devin')));
+// 설정 JSON 하나에 SessionStart hook + 실행 권한을 넣는다 (이미 있으면 그대로). 바뀌면 .bak-ss 백업을 남긴다
+function installInto(dir, file, hookCmd, rules) {
+  const skill = path.join(dir, 'skills', 'ss-run', 'SKILL.md');
+  fs.mkdirSync(path.dirname(skill), { recursive: true });
+  fs.writeFileSync(skill, SKILL_MD);
+  const sf = path.join(dir, file); let s = {};
   try { s = JSON.parse(fs.readFileSync(sf, 'utf8')); } catch (e) { if (e.code !== 'ENOENT') throw err(`${sf} 를 읽을 수 없습니다: ${e.message}`); }
   s.hooks = s.hooks || {}; const ss = (s.hooks.SessionStart = s.hooks.SessionStart || []);
   let hook = false;
-  if (!ss.some((g) => (g.hooks || []).some((h) => h.command === HOOK_CMD))) { ss.push({ hooks: [{ type: 'command', command: HOOK_CMD }] }); hook = true; }
+  for (const g of ss) for (const h of g.hooks || []) if (h.command === HOOK_CMD_OLD) { h.command = hookCmd; hook = true; }   // 예전 명령은 새 명령으로
+  if (!ss.some((g) => (g.hooks || []).some((h) => h.command === hookCmd))) { ss.push({ hooks: [{ type: 'command', command: hookCmd }] }); hook = true; }
   s.permissions = s.permissions || {}; const allow = (s.permissions.allow = s.permissions.allow || []);
-  const rules = ['Bash(ss run:*)', 'Bash(ss secret:*)']; const addedRules = rules.filter((r) => !allow.includes(r)); allow.push(...addedRules);
+  const addedRules = rules.filter((r) => !allow.includes(r)); allow.push(...addedRules);
   if (hook || addedRules.length) { if (fs.existsSync(sf)) fs.copyFileSync(sf, sf + '.bak-ss'); fs.writeFileSync(sf, JSON.stringify(s, null, 2) + '\n'); }
-  return { skill: path.join(skillDir, 'SKILL.md'), settings: sf, hookAdded: hook, rulesAdded: addedRules };
+  return { skill, settings: sf, hookAdded: hook, rulesAdded: addedRules };
+}
+// Claude 는 항상, Devin(로컬: Devin CLI / Devin Local) 은 설치되어 있거나 devin: true 일 때. 반환값의 최상위는 Claude 결과 (예전 형식 그대로), devin 은 따로
+function install({ devin = hasDevin() } = {}) {
+  const r = installInto(claudeDir(), 'settings.json', HOOK_CMD, ALLOW_CMDS.map((c) => `Bash(${c}:*)`));
+  r.devin = devin ? installInto(devinDir(), 'config.json', HOOK_CMD, ALLOW_CMDS.map((c) => `Exec(${c})`)) : null;
+  return r;
 }
 
 // ───────── CLI ─────────
@@ -560,9 +590,10 @@ const HELP = `ss run — 스크립트 등록/실행 (UI 의 Run 메뉴, Claude �
   ss run rm <name>                등록 해제
   ss run history [n]              최근 실행 기록 (id 포함)
   ss run log [name|id] [--tail N|--all] [--path] [--raw]   실행 정보(스크립트/설정/로그 경로) + 출력. 생략하면 가장 최근 실행 (터미널이 아니면 색 코드 제거, --raw 로 원본)
-  ss run context                  에이전트용 텍스트 요약 (Claude SessionStart hook 이 호출. AGENTS.md 등에 붙여도 됨)
+  ss run context [--hook]         에이전트용 텍스트 요약: 스크립트 · 세션키 · DB 연결 (SessionStart hook 이 호출. AGENTS.md 등에 붙여도 됨. --hook: hook JSON 형식, 같은 세션에 두 번 불리면 한 번만 출력)
   ss run tools [--format openai|anthropic]   function-calling 도구 정의(JSON). 호출은 'ss run <name> --k v' 로 실행
-  ss run install                  Claude 에 skill(ss-run) + SessionStart hook + 실행 권한 설치
+  ss run install [--devin]        Claude 에 skill(ss-run) + SessionStart hook + 실행 권한(ss run / ss secret / ss db list·schema·query) 설치.
+                                  Devin(로컬)이 있으면 ~/.config/devin 에도 같이 (--devin: 없어도 설치)
 `;
 async function cli(argv) {
   const [sub, ...rest] = argv;
@@ -583,11 +614,19 @@ async function cli(argv) {
       if (!all.length) throw err('내보낼 이름을 주거나 --all');
       process.stdout.write(exportYaml(all)); return 0;
     }
-    if (sub === 'context') { refreshSkill(); console.log(contextText()); return 0; }
+    if (sub === 'context') {
+      refreshSkill();
+      if (!rest.includes('--hook')) console.log(contextText());
+      else if (hookOnce()) console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: contextText() } }));
+      return 0;
+    }
     if (sub === 'tools') { const { o } = parseFlags(rest); console.log(JSON.stringify(toolDefs(o.format === 'anthropic' ? 'anthropic' : 'openai'), null, 2)); return 0; }
     if (sub === 'install') {
-      const r = install();
-      console.log(`✓ skill: ${r.skill}\n✓ ${r.settings}: ${r.hookAdded ? 'SessionStart hook 추가' : 'hook 이미 있음'}${r.rulesAdded.length ? ', 권한 ' + r.rulesAdded.join(', ') + ' 추가 (백업 settings.json.bak-ss)' : ''}\n새 Claude 세션부터 적용됩니다.`);
+      const r = install(rest.includes('--devin') ? { devin: true } : {});
+      const show = (label, x) => console.log(`[${label}]\n✓ skill: ${x.skill}\n✓ ${x.settings}: ${x.hookAdded ? 'SessionStart hook 추가/갱신' : 'hook 이미 있음'}${x.rulesAdded.length ? ', 권한 ' + x.rulesAdded.join(', ') + ' 추가 (백업 ' + path.basename(x.settings) + '.bak-ss)' : ''}`);
+      show('Claude', r);
+      if (r.devin) show('Devin', r.devin); else console.log('[Devin] 설치되어 있지 않아 건너뜀 (나중에 설치하면 다시 `ss run install`, 강제로는 --devin)');
+      console.log('새 세션부터 적용됩니다.');
       return 0;
     }
     if (sub === 'log') {

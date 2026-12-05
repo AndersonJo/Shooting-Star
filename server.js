@@ -1309,7 +1309,7 @@ async function api(req, res, url, root) {
     case 'POST /api/run/env-reload':   // rc 가 source 하는 다른 파일이 바뀌었을 때 수동으로 다시 읽기
       RUN.loginEnv({ force: true });
       return send(res, 200, RUN.envInfo());
-    case 'POST /api/run/install': // Claude 연동: skill + SessionStart hook + 실행 권한 (~/.claude)
+    case 'POST /api/run/install': // 에이전트 연동: skill + SessionStart hook + 실행 권한 (~/.claude, Devin 이 있으면 ~/.config/devin 도)
       return send(res, 200, RUN.install());
     case 'DELETE /api/run/script': {
       RUN.remove(url.searchParams.get('name') || '');

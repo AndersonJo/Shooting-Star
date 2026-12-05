@@ -92,8 +92,8 @@ EOF
   command -v update-desktop-database >/dev/null && update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
   echo "✓ 앱: 앱 메뉴에서 'shooting-star' 검색"
 fi
-# 3) Claude 연동 (스킬 + SessionStart hook + 권한). 건너뛰려면: SS_NO_AGENT=1 ./install.sh
+# 3) 에이전트 연동: Claude, 그리고 Devin 이 있으면 Devin (스킬 + SessionStart hook + 권한). 건너뛰려면: SS_NO_AGENT=1 ./install.sh
 if [ -z "$SS_NO_AGENT" ]; then
-  "$BIN/ss" run install || echo "! Claude 연동 실패 — 나중에 'ss run install' 로 다시 시도하세요"
+  "$BIN/ss" run install || echo "! 에이전트 연동 실패 — 나중에 'ss run install' 로 다시 시도하세요"
 fi
 echo "사용법: ss .  (현재 폴더 열기) · ss --stop (서버 종료)"
