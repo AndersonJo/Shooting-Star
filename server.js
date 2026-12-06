@@ -46,6 +46,23 @@ const FAV_COL_FILE = path.join(path.dirname(FAV_FILE), 'fav-collections.json');
 const readFavCols = () => {
   try { const d = JSON.parse(fs.readFileSync(FAV_COL_FILE, 'utf8')); return { cols: Array.isArray(d.cols) ? d.cols : [], where: d.where && typeof d.where === 'object' ? d.where : {} }; } catch { return { cols: [], where: {} }; }
 };
+// 검색 범위 (위키 · 프로젝트 · 그 밖에 이름 붙인 폴더 묶음): [{ name, dirs: [절대 경로] }].
+// 빠른 열기(Shift×2)·내용 검색(⌘⇧F)에서 범위로 고를 수 있고, '전체' 검색에서도 이 폴더들의 결과가 먼저 나오며, 인덱싱도 이 폴더부터 한다
+const SCOPES_FILE = path.join(path.dirname(FAV_FILE), 'search-scopes.json');
+let scopesCache = null;
+const readScopes = () => scopesCache ||= (() => {
+  try { const d = JSON.parse(fs.readFileSync(SCOPES_FILE, 'utf8')); return Array.isArray(d) ? d.filter((x) => x && typeof x.name === 'string' && Array.isArray(x.dirs)).map((x) => ({ name: x.name, dirs: x.dirs.filter((d) => typeof d === 'string' && path.isAbsolute(d)) })) : []; } catch { return []; }
+})();
+// 이 워크스페이스 안에 있는 검색 범위 폴더들 (워크스페이스 기준 상대 경로, 중복·포함 관계 정리)
+function scopeRels(root) {
+  const rels = new Set();
+  for (const sc of readScopes()) for (const d of sc.dirs) {
+    if (d === root) continue;   // 워크스페이스 전체를 범위로 잡은 경우는 우선순위 의미가 없다
+    if (d.startsWith(root + '/')) rels.add(d.slice(root.length + 1));
+  }
+  const arr = [...rels].sort();
+  return arr.filter((r) => !arr.some((o) => o !== r && r.startsWith(o + '/')));
+}
 const SETTINGS_FILE = path.join(path.dirname(FAV_FILE), 'settings.json');
 const readSettings = () => { try { const s = JSON.parse(fs.readFileSync(SETTINGS_FILE, 'utf8')); return s && typeof s === 'object' ? s : {}; } catch { return {}; } };
 // 마지막으로 연 폴더가 없을 때의 시작 위치: 설정(defaultRoot) > ~/projects > 홈
@@ -282,9 +299,9 @@ async function listDir(root, rel) {
 
 // 전체 파일 목록(빠른 검색용). 얕은 폴더부터(BFS) 훑어서 큰 저장소가 한도를 독점하지 못하게 한다.
 const FILE_LIMIT = 300000;
-async function walkAll(root, start = '') {
+async function walkAll(root, start = '', skip = null, limit = FILE_LIMIT) {   // skip: 건너뛸 폴더(상대 경로) 집합
   const acc = []; let level = [start];
-  while (level.length && acc.length < FILE_LIMIT) {
+  while (level.length && acc.length < limit) {
     const next = [];
     await Promise.all(level.map(async (rel) => {
       let entries;
@@ -292,13 +309,13 @@ async function walkAll(root, start = '') {
       for (const e of entries) {
         if (IGNORE.has(e.name) || e.isSymbolicLink()) continue;
         const r = rel ? rel + '/' + e.name : e.name;
-        if (e.isDirectory()) { if (!SEARCH_IGNORE.has(e.name)) next.push(r); }
+        if (e.isDirectory()) { if (!SEARCH_IGNORE.has(e.name) && !skip?.has(r)) next.push(r); }
         else acc.push(r);
       }
     }));
     level = next;
   }
-  return { files: acc.slice(0, FILE_LIMIT), truncated: acc.length >= FILE_LIMIT };
+  return { files: acc.slice(0, limit), truncated: acc.length >= limit };
 }
 
 // ───────── 이미지: 크기 읽기 / 화면용 축소본 / 스트리밍 ─────────
@@ -615,10 +632,17 @@ function getIndex(root) {
   rebuild(root, ix);
   return ix;
 }
+// 검색 범위 폴더를 먼저 훑고 나머지를 훑는다 → 파일이 너무 많아 목록이 잘려도 범위 폴더의 파일은 빠지지 않는다
+async function walkPrio(root) {
+  const pr = scopeRels(root); if (!pr.length) return walkAll(root);
+  const first = []; for (const r of pr) first.push(...(await walkAll(root, r, null, FILE_LIMIT - first.length)).files);
+  const rest = await walkAll(root, '', new Set(pr), FILE_LIMIT - first.length);
+  return { files: [...first, ...rest.files], truncated: first.length >= FILE_LIMIT || rest.truncated };
+}
 function rebuild(root, ix) { // 전체 스캔 (최초 / 변경이 너무 많을 때 / 감시 불가 시)
   if (ix.building) return ix.building;
   ix.pending.clear();
-  ix.building = walkAll(root)
+  ix.building = walkPrio(root)
     .then((r) => { ix.set = new Set(r.files); ix.arr = null; ix.mt = null; ix.heads = null; ix.truncated = r.truncated; ix.ready = true; ix.ts = Date.now(); })
     .catch(() => {})
     .finally(() => { ix.building = null; });
@@ -738,7 +762,7 @@ async function searchNode(root, o, signal) {
   const re = buildRegex(o);
   const exts = o.glob ? null : (o.exts.length ? new Set(o.exts) : null); // 마스크를 직접 쓰면 그것이 우선
   const files = indexFiles(ix).filter((f) => {
-    if (o.dir && !f.startsWith(o.dir + '/')) return false;
+    if (o.dirs.length && !o.dirs.some((d) => f.startsWith(d + '/'))) return false;
     const ext = path.extname(f).slice(1).toLowerCase();
     if (BINARY_EXT.has(ext)) return false;
     if (exts) return exts.has(ext);
@@ -780,7 +804,7 @@ function searchRg(root, o, signal) {
     for (const d of [...IGNORE, ...SEARCH_IGNORE]) args.push('-g', '!' + d);
     if (o.glob) for (const g of o.glob.split(',').map((x) => x.trim()).filter(Boolean)) args.push('-g', g);
     else for (const e of o.exts) args.push('-g', '*.' + e);
-    args.push('-e', o.q, '--', o.dir || '.');
+    args.push('-e', o.q, '--', ...(o.dirs.length ? o.dirs : ['.']));
     const child = spawn(RG, args, { cwd: root });
     const byPath = new Map(); let matches = 0, truncated = false, err = '', buf = '';
     const stop = () => { try { child.kill(); } catch {} };
@@ -811,7 +835,8 @@ function searchRg(root, o, signal) {
 
 async function searchFiles(root, o, signal) {
   const out = RG ? await searchRg(root, o, signal) : await searchNode(root, o, signal);
-  out.results.sort((a, b) => a.path.localeCompare(b.path));
+  const pr = o.dirs.length ? [] : scopeRels(root), prio = (p) => (pr.some((d) => p.startsWith(d + '/')) ? 0 : 1);   // '전체' 검색: 검색 범위 폴더의 결과가 먼저
+  out.results.sort((a, b) => prio(a.path) - prio(b.path) || a.path.localeCompare(b.path));
   return { ...out, files: out.results.length };
 }
 
@@ -1215,6 +1240,18 @@ async function api(req, res, url, root) {
       fs.writeFileSync(LAST_FILE, JSON.stringify({ root: r }) + '\n');
       return send(res, 200, { ok: true });
     }
+    case 'GET /api/search-scopes':
+      return send(res, 200, readScopes());
+    case 'PUT /api/search-scopes': {
+      const list = JSON.parse(await readBody(req));
+      if (!Array.isArray(list) || !list.every((x) => x && typeof x.name === 'string' && x.name.trim() && Array.isArray(x.dirs) && x.dirs.every((d) => typeof d === 'string' && path.isAbsolute(d)))) throw httpError(400, 'bad scopes');
+      const before = JSON.stringify(readScopes().map((x) => x.dirs));
+      fs.mkdirSync(path.dirname(SCOPES_FILE), { recursive: true });
+      scopesCache = list.map((x) => ({ name: x.name.trim(), dirs: [...new Set(x.dirs.map((d) => d.replace(/\/+$/, '') || '/'))] }));
+      fs.writeFileSync(SCOPES_FILE, JSON.stringify(scopesCache, null, 2) + '\n');
+      if (JSON.stringify(scopesCache.map((x) => x.dirs)) !== before) for (const [r, ix] of indexes) if (ix.truncated) rebuild(r, ix).then(() => broadcast(r, []));   // 잘린 인덱스는 범위 폴더를 먼저 담도록 다시
+      return send(res, 200, scopesCache);
+    }
     case 'GET /api/favorites':
       return send(res, 200, readFavs());
     case 'PUT /api/favorites': {
@@ -1578,9 +1615,14 @@ async function api(req, res, url, root) {
       res.on('close', () => { if (!res.writableEnded) ac.abort(); }); // 클라이언트가 취소하면 중단
       const flag = (k) => url.searchParams.get(k) === '1';
       const exts = (url.searchParams.get('exts') || '').split(',').map((e) => e.trim().replace(/^\./, '').toLowerCase()).filter((e) => /^[\w+-]+$/.test(e));
-      const dirRel = (url.searchParams.get('dir') || '').replace(/^\/+|\/+$/g, ''); // 폴더 안에서만 검색
-      if (dirRel) { const st = await fsp.stat(resolveSafe(root, dirRel)).catch(() => null); if (!st?.isDirectory()) throw httpError(400, 'no such folder'); }
-      return send(res, 200, await searchFiles(root, { dir: dirRel, q, cs: flag('case'), word: flag('word'), regex: flag('regex'), glob: url.searchParams.get('glob') || '', exts }, ac.signal));
+      const dirs = [];   // 이 폴더들 안에서만 검색 (dir=… 를 여러 번)
+      for (const d of url.searchParams.getAll('dir')) {
+        const rel = d.replace(/^\/+|\/+$/g, ''); if (!rel) { dirs.length = 0; break; }   // 빈 값 = 전체
+        const st = await fsp.stat(resolveSafe(root, rel)).catch(() => null);
+        if (st?.isDirectory()) dirs.push(rel);
+      }
+      if (url.searchParams.getAll('dir').some((d) => d.replace(/\//g, '')) && !dirs.length) throw httpError(400, 'no such folder');
+      return send(res, 200, await searchFiles(root, { dirs, q, cs: flag('case'), word: flag('word'), regex: flag('regex'), glob: url.searchParams.get('glob') || '', exts }, ac.signal));
     }
     case 'GET /api/files': {
       const ix = getIndex(root);

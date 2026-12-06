@@ -27,7 +27,7 @@ async function api(method, route, { pass, ...params } = {}, body, signal) {
     rootDir = '/'; params = { ...params, path: params.path.slice(5) };
     if (body && typeof body.to === 'string') body = { ...body, to: body.to.replace(/^@ext\//, '') };
   }
-  const qs = new URLSearchParams(params).toString();
+  const qs = new URLSearchParams(Object.entries(params).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => [k, x]) : [[k, v]]))).toString();   // 배열 값은 같은 이름으로 여러 번
   const res = await fetch(`/api/${route}${qs ? '?' + qs : ''}`, {
     method,
     headers: { 'X-SS': '1', ...(rootDir ? { 'X-SS-Root': encodeURIComponent(rootDir) } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}), ...(pw ? { 'X-SS-Pass': encodeURIComponent(pw) } : {}) },
@@ -1370,6 +1370,7 @@ $('#tree').addEventListener('contextmenu', (ev) => {
     ...(clip || state.platform === 'darwin' ? (() => { const dest = baseDir ? state.root + '/' + baseDir : state.root, M = modKey(); return [['붙여넣기\t' + M + 'V', () => clipPaste(dest)], ['여기로 이동\t' + M + '⌥V', () => clipPaste(dest, true)]]; })() : []),
     ...(row ? [[favs.includes(favKey(p, isDir)) ? '즐겨찾기에서 제거' : '★ 즐겨찾기에 추가', () => toggleFavDir(favKey(p, isDir))]] : []),
     ...(row ? [['★ collection 에 넣기', null, '', favColMenu(favKey(p, isDir), favColOf(favKey(p, isDir)))]] : []),
+    ...(row && isDir ? [['🔎 검색 범위에 추가', null, '', scopeMenu(p)]] : []),
     [isDir ? `${FM}에서 열기` : `${FM}에서 보기`, () => revealPath(p, 'reveal')],
     ...(isDir ? [['🖼 이미지 갤러리로 보기', () => openGallery(p ? state.root + '/' + p : state.root)]] : []),
   ];
@@ -1495,12 +1496,54 @@ async function deleteEntry(p, isDir) {
 $('#btn-new-file').onclick = () => createEntry(state.selected && !tabOf(state.selected) && state.expanded.has(state.selected) ? state.selected : dirOf(state.selected || ''), false);
 $('#btn-new-dir').onclick = () => createEntry(state.selected && !tabOf(state.selected) && state.expanded.has(state.selected) ? state.selected : dirOf(state.selected || ''), true);   // 새 파일과 같은 규칙: 펼쳐 둔 폴더를 골랐으면 그 안에
 
+// ───────── 검색 범위 (위키 · 프로젝트 · 그 밖에 이름 붙인 폴더 묶음) ─────────
+// 서버의 search-scopes.json: [{ name, dirs: [절대 경로] }]. 빠른 열기(Shift×2)·내용 검색(⌘⇧F)의 범위 버튼으로 고르고,
+// '전체' 로 찾아도 이 폴더들의 결과가 먼저 나온다. 서버는 이 폴더들을 먼저 인덱싱한다
+let scopes = [];
+const loadScopes = async () => { try { scopes = await api('GET', 'search-scopes'); } catch { scopes = []; } };
+const saveScopes = async () => { scopes = await api('PUT', 'search-scopes', {}, scopes.filter((x) => x.dirs.length)); };
+// 이 워크스페이스에서 쓸 수 있는 범위: [{ name, rels }] (워크스페이스 안의 폴더만, 상대 경로)
+const liveScopes = () => scopes.map((x) => ({ name: x.name, rels: x.dirs.filter((d) => d.startsWith(state.root + '/')).map((d) => d.slice(state.root.length + 1)) })).filter((x) => x.rels.length);
+const prioRels = () => liveScopes().flatMap((x) => x.rels);
+const scopeIcon = (name) => (/위키|wiki/i.test(name) ? '📚' : /프로젝트|project/i.test(name) ? '💼' : '🔎');
+const relsIn = (rels) => { const pre = rels.map((r) => r + '/'); return (f) => pre.some((p) => f.startsWith(p)); };
+// 범위 상태 하나: '' 전체 · '@dir' 트리에서 선택한 폴더 · 그 밖에는 범위 이름. → { rels: [...] | null(전체), label }
+function scopeSel(key, dir) {
+  if (key === '@dir' && dir) return { key, rels: [dir], label: dir };
+  const sc = key && key !== '@dir' && liveScopes().find((x) => x.name === key);
+  return sc ? { key, rels: sc.rels, label: sc.name } : { key: '', rels: null, label: '' };
+}
+// 범위 버튼 줄: 전체 | 📁 선택한 폴더 | 📚 위키 | 💼 프로젝트 … (Tab 으로 차례로)
+function drawScopeBtns(box, cur, dir, pick) {
+  const b = (key, text, title, disabled) => { const x = el('button', { textContent: text, title, className: cur === key ? 'on' : '', disabled: !!disabled }); x.onclick = () => pick(key); return x; };
+  box.replaceChildren(b('', '전체', '작업 폴더 전체 (검색 범위 폴더의 결과가 먼저)'), b('@dir', '📁 ' + (dir ? dir.split('/').pop() : '선택한 폴더'), dir || '트리에서 폴더를 선택하세요', !dir),
+    ...liveScopes().map((x) => b(x.name, scopeIcon(x.name) + ' ' + x.name, x.rels.join('\n') + '\n(트리 우클릭 → 검색 범위에 추가 · 설정에서 관리)')));
+}
+const scopeKeys = (dir) => ['', ...(dir ? ['@dir'] : []), ...liveScopes().map((x) => x.name)];
+const nextScope = (cur, dir, back) => { const k = scopeKeys(dir), i = k.indexOf(cur); return k[(i + (back ? -1 : 1) + k.length) % k.length]; };
+// 트리 우클릭 메뉴: 이 폴더를 검색 범위에 추가 / 빼기
+function scopeMenu(rel) {
+  const abs = rel ? state.root + '/' + rel : state.root;
+  const add = async (name) => {
+    let sc = scopes.find((x) => x.name === name); if (!sc) scopes.push((sc = { name, dirs: [] }));
+    if (!sc.dirs.includes(abs)) sc.dirs.push(abs);
+    await saveScopes(); toast(`검색 범위 '${name}' 에 추가됨`);
+  };
+  return [
+    ...scopes.map((x) => x.dirs.includes(abs)
+      ? ['✓ ' + x.name + ' 에서 빼기', async () => { x.dirs = x.dirs.filter((d) => d !== abs); await saveScopes(); toast(`검색 범위 '${x.name}' 에서 뺌`); }]
+      : [scopeIcon(x.name) + ' ' + x.name, () => add(x.name)]),
+    ...['위키', '프로젝트'].filter((n) => !scopes.some((x) => x.name === n)).map((n) => [scopeIcon(n) + ' ' + n + ' (새로)', () => add(n)]),
+    ['＋ 새 범위…', async () => { const n = (await uiPrompt('새 검색 범위 이름', '', { placeholder: '예: 위키, 프로젝트, 회사 문서' }))?.trim(); if (n) add(n); }],
+  ];
+}
+
 // ───────── 빠른 열기 (⌘P) ─────────
-const pal = { files: null, dirs: [], ts: 0, heads: null, headsTs: 0, withHeads: store.get('palHeads', true), loading: null, items: [], sel: 0, dir: '', inDir: false };
+const pal = { files: null, dirs: [], ts: 0, heads: null, headsTs: 0, withHeads: store.get('palHeads', true), loading: null, items: [], sel: 0, dir: '', scope: '', rels: null };
 function openPalette() {
   closePicker(); if ($('#find') && !$('#find').hidden) closeFind();   // 떠 있는 패널은 하나만 (겹치면 뒤의 것이 키를 받는다)
   $('#palette').hidden = false; const inp = $('#pal-input'); inp.value = ''; inp.focus();
-  pal.dir = dirOfSel(); setPalHeads(pal.withHeads, true); setPalScope(store.get('palInDir', false));
+  pal.dir = dirOfSel(); setPalHeads(pal.withHeads, true); setPalScope(store.get('palScope', store.get('palInDir', false) ? '@dir' : ''));
   loadPalFiles();
 }
 // 받아 둔 파일 목록으로 바로 보여 주고, 서버 인덱스가 바뀌었을 때만 뒤에서 다시 받는다 (감시 불가면 항상: /api/files 가 재스캔을 일으킴)
@@ -1530,33 +1573,30 @@ function setPalHeads(on, quiet) {
   if (!quiet) { store.set('palHeads', on); if (on) loadPalFiles(); filterPalette($('#pal-input').value); $('#pal-input').focus(); }
 }
 $('#pal-fonly').onclick = () => setPalHeads(false); $('#pal-heads').onclick = () => setPalHeads(true);
-const setPalPlaceholder = () => { $('#pal-input').placeholder = (pal.inDir ? pal.dir + ' 안에서 ' : '') + (pal.withHeads ? '파일·폴더 이름 · md 제목 검색…' : '파일·폴더 이름 검색…'); };
+const setPalPlaceholder = () => { $('#pal-input').placeholder = (pal.rels ? scopeSel(pal.scope, pal.dir).label + ' 안에서 ' : '') + (pal.withHeads ? '파일·폴더 이름 · md 제목 검색…' : '파일·폴더 이름 검색…'); };
 // 최근에 연 파일 (최신순, 폴더별 저장). 검색 순위에 쓴다
 const PAL_HISTORY_MAX = 100;
 const palHistory = () => store.get(wsKey('palHistory'), []);
 const rememberOpen = (p) => store.set(wsKey('palHistory'), [p, ...palHistory().filter((x) => x !== p)].slice(0, PAL_HISTORY_MAX));
 // 가까운 순위 (작을수록 위): 최근 연 파일 / 열린 탭 > 선택한 폴더 안 > 최근 연 파일의 폴더 > 트리에서 펼친 폴더 > 나머지
-const PAL_HERE = 1e3, PAL_DIR = 2e3, PAL_EXPANDED = 3e3, PAL_OTHER = 4e3;
+const PAL_HERE = 1e3, PAL_DIR = 2e3, PAL_PRIO = 2.5e3, PAL_EXPANDED = 3e3, PAL_OTHER = 4e3;
 function palRanker(recent) {
-  const files = new Map(recent.map((p, i) => [p, i])), dirs = new Map(), here = pal.dir && !pal.inDir ? pal.dir + '/' : '';
+  const files = new Map(recent.map((p, i) => [p, i])), dirs = new Map(), here = pal.dir && !pal.rels ? pal.dir + '/' : '', prio = relsIn(prioRels());
   recent.forEach((p, i) => { const d = dirOf(p); if (!dirs.has(d)) dirs.set(d, i); });
   return (f) => {
     const i = files.get(f); if (i !== undefined) return i;
     if (here && f.startsWith(here)) return PAL_HERE;
     const d = dirOf(f), k = dirs.get(d);
-    return k !== undefined ? PAL_DIR + k : state.expanded.has(d) ? PAL_EXPANDED : PAL_OTHER;
+    return k !== undefined ? PAL_DIR + k : prio(f) ? PAL_PRIO : state.expanded.has(d) ? PAL_EXPANDED : PAL_OTHER;   // 검색 범위 폴더는 펼친 폴더보다 먼저
   };
 }
-// 검색 범위: 전체 | 트리에서 선택한 폴더 (폴더가 없으면 전체). 내용 검색의 범위 버튼과 같은 동작
-function setPalScope(inDir) {
-  pal.inDir = inDir && !!pal.dir;
-  $('#pal-all').classList.toggle('on', !pal.inDir); $('#pal-dir').classList.toggle('on', pal.inDir);
-  $('#pal-dir').textContent = '📁 ' + (pal.dir ? pal.dir.split('/').pop() : '선택한 폴더'); $('#pal-dir').title = pal.dir || '트리에서 폴더를 선택하세요';
-  $('#pal-dir').disabled = !pal.dir; setPalPlaceholder();
+// 검색 범위: 전체 | 트리에서 선택한 폴더 | 검색 범위들 (고를 수 없으면 전체). 내용 검색의 범위 버튼과 같은 동작
+function setPalScope(key) {
+  const s = scopeSel(key, pal.dir); pal.scope = s.key; pal.rels = s.rels;
+  drawScopeBtns($('#pal-where'), pal.scope, pal.dir, pickPalScope); setPalPlaceholder();
   filterPalette($('#pal-input').value);
 }
-const pickPalScope = (inDir) => { store.set('palInDir', inDir); setPalScope(inDir); $('#pal-input').focus(); };
-$('#pal-all').onclick = () => pickPalScope(false); $('#pal-dir').onclick = () => pickPalScope(true);
+const pickPalScope = (key) => { store.set('palScope', key); setPalScope(key); $('#pal-input').focus(); };
 // 파일 이름 중심 검색 (PyCharm 의 Search Everywhere 와 비슷):
 // 이름 접두 > 이름 내 부분일치(단어 경계 우선) > 이름 내 단어 첫 글자 일치 > 이름 내 낱말 순서 일치 > 경로 부분일치 > 경로 낱말 순서 일치.
 // 경로 전체에 글자를 흩뿌린 매칭은 제외. 낱말 순서 일치: 'love me' → 'love haha me' (띄어 쓴 낱말들이 순서대로 들어 있으면)
@@ -1598,13 +1638,13 @@ function matchFile(q, f) {
   const wp = matchWords(ql, fl); return wp && { tier: 6, pos: wp };
 }
 function filterPalette(q, keepSel) {
-  const pre = pal.inDir ? pal.dir + '/' : '', inScope = (f) => f.startsWith(pre);
+  const pres = pal.rels ? pal.rels.map((r) => r + '/') : [''], preOf = (f) => pres.find((p) => f.startsWith(p)), inScope = (f) => preOf(f) !== undefined;
   const tabs = state.tabs.map((t) => t.path).filter((p) => !isMemo(p) && inScope(p));
   const rank = palRanker([...new Set([...palHistory(), ...tabs])]);
   const files = (pal.files || []).filter(inScope);
   const match = (f) => { // 범위 폴더 이름 자체가 경로 일치로 잡히지 않도록 범위 아래 경로로만 비교
-    const m = matchFile(q, f.slice(pre.length));
-    return m && { ...m, pos: m.pos.map((p) => p + pre.length) };
+    const n = preOf(f)?.length || 0, m = matchFile(q, f.slice(n));
+    return m && { ...m, pos: m.pos.map((p) => p + n) };
   };
   const byName = (a, b) => a.f.length - b.f.length || (a.f < b.f ? -1 : a.f > b.f ? 1 : 0) || (a.h?.line ?? 0) - (b.h?.line ?? 0);
   let res;
@@ -1685,7 +1725,7 @@ $('#pal-input').oninput = (e) => {
 $('#pal-input').onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;   // 한글 조합을 끝내는 Enter/화살표는 건너뛴다
   if (e.key === 'Escape') closePalette();
-  else if (e.key === 'Tab') { e.preventDefault(); if (pal.dir) pickPalScope(!pal.inDir); }
+  else if (e.key === 'Tab') { e.preventDefault(); pickPalScope(nextScope(pal.scope, pal.dir, e.shiftKey)); }   // 전체 → 선택한 폴더 → 위키 → 프로젝트 … (Shift: 거꾸로)
   else if (e.key === 'ArrowDown' || (e.ctrlKey && e.key.toLowerCase() === 'n')) { e.preventDefault(); pal.sel = Math.min(pal.sel + 1, pal.items.length - 1); drawPalette(); }
   else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key.toLowerCase() === 'p')) { e.preventDefault(); pal.sel = Math.max(pal.sel - 1, 0); drawPalette(); }
   else if (e.key === 'PageDown') { e.preventDefault(); pal.sel = Math.min(pal.sel + 8, pal.items.length - 1); drawPalette(); }
@@ -2078,6 +2118,19 @@ function updateScope() {
   b.textContent = '대상: ' + scopeLabel() + ' ⚙';
   b.title = ($('#ff-glob').value ? '파일 마스크가 입력되어 있어 마스크가 우선 적용됩니다. ' : '') + '검색 대상 파일 형식 설정';
 }
+function scopeBox() {
+  const box = el('div', { className: 'st-scopes' });
+  const draw = () => box.replaceChildren(...(scopes.length ? scopes.map((sc) => {
+    const ren = el('button', { textContent: '이름 바꾸기' }), del = el('button', { textContent: '삭제' });
+    ren.onclick = async () => { const n = (await uiPrompt('검색 범위 이름', sc.name))?.trim(); if (n && n !== sc.name) { sc.name = n; await saveScopes(); draw(); } };
+    del.onclick = async () => { if (!(await uiConfirm(`검색 범위 '${sc.name}' 을(를) 지울까요?\n폴더와 파일은 그대로입니다.`))) return; scopes = scopes.filter((x) => x !== sc); await saveScopes(); draw(); };
+    return el('div', { className: 'st-scope' },
+      el('div', { className: 'st-scope-h' }, el('b', { textContent: scopeIcon(sc.name) + ' ' + sc.name }), el('span', { className: 'sp' }), ren, del),
+      ...sc.dirs.map((d) => { const x = el('button', { textContent: '✕', title: '이 폴더 빼기' }); x.onclick = async () => { sc.dirs = sc.dirs.filter((y) => y !== d); await saveScopes(); draw(); };
+        return el('div', { className: 'st-scope-d' }, el('span', { textContent: d.replace(state.home || '\u0000', '~'), title: d }), x); }));
+  }) : [el('div', { className: 'st-note', textContent: '아직 없습니다.' })]));
+  draw(); return box;
+}
 function openSettings() {
   let box = $('#settings');
   if (!box) { box = el('div', { id: 'settings' }); document.body.append(box); }
@@ -2155,6 +2208,7 @@ function openSettings() {
       el('div', { className: 'st-sec', textContent: '내용 검색 (⌘/Ctrl+Shift+F) 대상 파일 형식' }),
       all, el('div', { className: 'st-grid' }, ...cats), custom,
       el('div', { className: 'st-note', textContent: '파일 마스크를 직접 입력하면 마스크가 우선합니다. 파일 이름 검색(Shift×2)은 항상 모든 파일을 대상으로 합니다.' }),
+      el('div', { className: 'st-sec', textContent: '검색 범위 (위키 · 프로젝트 …) — Shift×2·⌘⇧F 에서 범위로 고르고(Tab), 전체 검색에서도 먼저 나오며 먼저 인덱싱. 추가: 트리에서 폴더 우클릭 → 🔎 검색 범위에 추가' }), scopeBox(),
       el('div', { className: 'st-sec', textContent: '버전 / 업데이트' }), verBox(),
       el('div', { className: 'st-sec', textContent: 'Git' }),
       row(settings.mdBreaks !== false, '마크다운: 줄바꿈을 그대로 보이기', '문단 안에서 Enter(스마트 편집은 Shift+Enter)로 바꾼 줄이 보기에서도 줄바꿈으로 보입니다. 끄면 GitHub 처럼 한 줄로 이어 붙입니다 (파일 내용은 바뀌지 않음)', (v) => { settings.mdBreaks = v; saveSettings(); for (const x of state.tabs) x._view = null; renderContent(); }),
@@ -2184,8 +2238,7 @@ function buildFind() {
       tg('case', 'Cc', '대소문자 구분'), tg('word', 'W', '단어 단위'), tg('regex', '.*', '정규식'),
       el('input', { id: 'ff-glob', placeholder: '파일 마스크 (*.py, *.md)', autocomplete: 'off', spellcheck: false }),
       el('button', { id: 'ff-scope', onclick: openSettings }),
-      el('div', { id: 'ff-where', title: '검색 범위: 전체 | 트리에서 선택한 폴더' },
-        el('button', { id: 'ff-all', textContent: '전체' }), el('button', { id: 'ff-dir' })), close),
+      el('div', { id: 'ff-where', title: '검색 범위: 전체 | 트리에서 선택한 폴더 | 검색 범위 (Tab)' }), close),
     el('div', { id: 'ff-sum' }),
     el('div', { className: 'ff-body' }, el('div', { id: 'ff-list' }), el('div', { id: 'ff-prev' })));
   document.body.append(panel);
@@ -2202,21 +2255,21 @@ function buildFind() {
   };
   q.onkeydown = g.onkeydown = keys;
   panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.target !== q && e.target !== g) { e.preventDefault(); closeFind(); } });   // 결과 줄을 눌러 포커스가 입력창 밖에 있어도 Esc 로 닫힌다
-  $('#ff-all').onclick = () => { store.set('ffInDir', false); setFindScope(false); }; $('#ff-dir').onclick = () => { store.set('ffInDir', true); setFindScope(true); };
+  q.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { e.preventDefault(); pickFindScope(nextScope(ff.scope, ff.dir, e.shiftKey)); } });
   document.addEventListener('mousedown', (e) => { if (!panel.hidden && !e.target.closest('#find') && !e.target.closest('#settings')) closeFind(); });
 }
-// 검색 범위: 전체 | 선택한 폴더 (폴더가 없으면 전체)
-function setFindScope(inDir, run = true) {
-  ff.inDir = inDir && !!ff.dir;
-  $('#ff-all').classList.toggle('on', !ff.inDir); $('#ff-dir').classList.toggle('on', ff.inDir);
-  $('#ff-dir').textContent = '📁 ' + (ff.dir ? ff.dir.split('/').pop() : '선택한 폴더'); $('#ff-dir').title = ff.dir || '트리에서 폴더를 선택하세요';
-  $('#ff-dir').disabled = !ff.dir; $('#ff-q').placeholder = ff.inDir ? ff.dir + ' 안에서 찾기…' : '전체 파일에서 찾기…';
+// 검색 범위: 전체 | 선택한 폴더 | 검색 범위들 (고를 수 없으면 전체)
+function setFindScope(key, run = true) {
+  const s = scopeSel(key, ff.dir); ff.scope = s.key; ff.rels = s.rels;
+  drawScopeBtns($('#ff-where'), ff.scope, ff.dir, pickFindScope);
+  $('#ff-q').placeholder = ff.rels ? s.label + ' 안에서 찾기…' : '전체 파일에서 찾기…';
   if (run) { runFind(); $('#ff-q').focus(); }
 }
+const pickFindScope = (key) => { store.set('ffScope', key); setFindScope(key); };
 function openFind() {
   closePalette(); closePicker();
   buildFind();
-  ff.dir = dirOfSel(); setFindScope(store.get('ffInDir', false), false);
+  ff.dir = dirOfSel(); setFindScope(store.get('ffScope', store.get('ffInDir', false) ? '@dir' : ''), false);
   const ta = $('textarea.editor'); let sel = '';
   if (ta && ta.selectionEnd > ta.selectionStart) sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
   else sel = String(getSelection());
@@ -2233,7 +2286,7 @@ async function runFind() {
   if (!q) { $('#ff-list').replaceChildren(); $('#ff-prev').replaceChildren(); ff.items = []; ff.sel = -1; sum.textContent = ''; return; }
   sum.className = ''; sum.textContent = '검색 중…'; const t0 = performance.now();
   try {
-    const r = await api('GET', 'search', { q, dir: ff.inDir ? ff.dir : '', glob: $('#ff-glob').value, exts: searchExts(), case: +ff.opts.case, word: +ff.opts.word, regex: +ff.opts.regex }, null, ctl.signal);
+    const r = await api('GET', 'search', { q, dir: ff.rels || [], glob: $('#ff-glob').value, exts: searchExts(), case: +ff.opts.case, word: +ff.opts.word, regex: +ff.opts.regex }, null, ctl.signal);
     renderFind(r, performance.now() - t0);
   } catch (e) {
     if (e.name === 'AbortError') return;
@@ -2763,7 +2816,8 @@ function historyView(t) {
   const left = el('div', { className: 'hv-list' }, filter, info, list), detail = el('div', { className: 'hv-detail' });
   const split = el('div', { className: 'hv-split', title: '끌어서 높이 조절' });
   left.style.height = store.get('histH', 260) + 'px';
-  Object.assign(H, { dom: el('div', { className: 'hv' }, left, split, detail), list, detail, info, filterEl: filter });
+  Object.assign(H, { dom: el('div', { className: 'hv' }, detail, split, left),   // 편집기 분할처럼: 위 = 바뀐 내용, 아래 = 커밋 목록
+                    list, detail, info, filterEl: filter });
   filter.oninput = () => { H.filter = filter.value; if (H.q) histSearch(t, ''); else drawHistList(t); };
   filter.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;   // 한글 조합을 끝내는 Enter/화살표는 건너뛴다
@@ -2781,7 +2835,7 @@ function historyView(t) {
   detail.onscroll = () => { H.dscroll = detail.scrollTop; };
   split.onpointerdown = (e) => {
     e.preventDefault(); split.setPointerCapture(e.pointerId); const y0 = e.clientY, h0 = left.offsetHeight;
-    split.onpointermove = (m) => { left.style.height = Math.max(110, Math.min(H.dom.clientHeight - 140, h0 + m.clientY - y0)) + 'px'; };
+    split.onpointermove = (m) => { left.style.height = Math.max(110, Math.min(H.dom.clientHeight - 140, h0 - (m.clientY - y0))) + 'px'; };   // 목록이 아래에 있어 위로 끌면 커진다
     split.onpointerup = () => { split.onpointermove = split.onpointerup = null; store.set('histH', left.offsetHeight); };
   };
   drawHistList(t); drawHistDetail(t);
@@ -5160,6 +5214,7 @@ let favs = [];
 let favCols = { cols: [], where: {} };
 const favKey = (rel, isDir) => (isDir ? '' : 'f:') + state.root + '/' + rel;
 const loadFavs = async () => {
+  loadScopes();
   try { favs = await api('GET', 'favorites'); } catch { favs = []; }
   try { const d = await api('GET', 'fav-collections'); favCols = { cols: d.cols || [], where: d.where || {} }; } catch { favCols = { cols: [], where: {} }; }
   if (!store.get('favsOrdered', false)) { // 한 번만: 예전(새 항목이 맨 앞) 순서를 기본 순서(폴더 → 파일)로 바꿔 둔다. 이후로는 사용자가 정한 순서를 지킨다
