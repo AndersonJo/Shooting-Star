@@ -5412,6 +5412,17 @@ async function openPicker(mode = 'dir', initial, pasted) {
   inp.placeholder = mode === 'file' ? '열 파일의 경로 (/path/to/file.md 또는 file:///…)' : '/path/to/folder';
   inp.value = initial != null ? cleanPath(initial) : (mode === 'file' && state.active && isExt(state.active) ? dirOf(absOf(state.active)) : state.root) + '/'; inp.focus(); await pruneRecents(); await pkLoad();
 }
+// 기본 폴더 빠른 이동 (홈 · 데스크탑 · 다운로드 · 문서): 누르면 입력창이 그 폴더로 → Enter / '▶ 이 폴더 열기' 로 열고, ⌘O 에서는 그 안의 파일을 고른다
+const PLACE_LBL = { home: '🏠 홈', desktop: '🖥 데스크탑', downloads: '⬇ 다운로드', documents: '📄 문서' };
+function drawPlaces() {
+  const cur = $('#pk-input').value.replace(/\/+$/, '');
+  $('#pk-places').replaceChildren(...(state.places || []).map((p) => {
+    const b = el('button', { type: 'button', textContent: PLACE_LBL[p.key] || p.key, title: p.path, className: cur === p.path ? 'on' : '' });
+    b.onmousedown = (e) => e.preventDefault();   // 입력창 포커스 유지
+    b.onclick = () => { const inp = $('#pk-input'); inp.value = p.path + '/'; inp.focus(); pkLoad(); };
+    return b;
+  }));
+}
 const closePicker = () => { $('#picker').hidden = true; };
 // 워크스페이스 밖의 파일을 탭으로 연다 (워크스페이스는 그대로). 워크스페이스 안의 파일이면 일반 탭으로 연다.
 function openExternal(abs) {
@@ -5447,7 +5458,7 @@ async function pkLoad(pasted) {
     items = [items[0], ...favItems, ...items.slice(1)];
     for (const r of recents()) if (r !== state.root && !favs.includes(r)) items.push({ label: '🕘 ' + r, act: () => go(r) });
   }
-  pk.items = items; pk.sel = Math.min(pk.sel, items.length - 1); pk.sel = 0; drawPicker();
+  pk.items = items; pk.sel = Math.min(pk.sel, items.length - 1); pk.sel = 0; drawPicker(); drawPlaces();
 }
 function drawPicker() {
   $('#pk-list').replaceChildren(...pk.items.map((it, i) => {
@@ -5551,7 +5562,7 @@ document.addEventListener('wheel', (e) => {
     const last = info.last || recents()[0];
     if (last && last !== info.root) return location.replace('/?root=' + encodeURIComponent(last));
   }
-  state.root = info.root; state.version = info.version; state.platform = info.platform; state.memoDir = info.memoDir; state.home = info.home;
+  state.root = info.root; state.version = info.version; state.platform = info.platform; state.memoDir = info.memoDir; state.home = info.home; state.places = info.places || [];
   api('PUT', 'last', {}, { root: info.root }).catch(() => {}); state.home = info.home;
   history.replaceState(null, '', '/?root=' + encodeURIComponent(info.root));
   $('#root-name').textContent = info.name; $('#root-name').title = info.root + '  (클릭 / ⌘⇧O: 폴더 열기)';

@@ -399,6 +399,10 @@ table.csv tr:hover td { background: var(--accent-bg); }
 #pal-list, #pk-list { list-style: none; margin: 0; padding: 4px; max-height: 50vh; overflow: auto; }
 #pal-list li, #pk-list li { padding: 4px 10px; border-radius: 4px; cursor: pointer; font-family: var(--mono); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #pal-list li.sel, #pk-list li.sel { background: var(--accent-bg); }
+#pk-places { display: flex; gap: 6px; flex-wrap: wrap; padding: 6px 10px; border-bottom: 1px solid var(--bd); }
+#pk-places:empty { display: none; }
+#pk-places button { font: 12px var(--sans); padding: 3px 10px; border: 1px solid var(--bd); border-radius: 12px; background: var(--bg2); color: var(--fg); cursor: pointer; }
+#pk-places button:hover, #pk-places button.on { background: var(--accent-bg); }
 #pal-list li b { color: var(--accent); }
 #toast { position: fixed; bottom: 34px; left: 50%; transform: translateX(-50%); background: var(--bg3); border: 1px solid var(--bd); color: var(--fg); padding: 5px 14px; border-radius: 6px; z-index: 40; font-size: 12.5px; max-width: 80vw; }
 #root-name:hover { text-decoration: underline; }

@@ -29,6 +29,14 @@ const PORT = Number(opt('port', 4000));
 const HOST = opt('host', '127.0.0.1');
 const FG = flag('fg'), STOP = flag('stop'), STATUS = flag('status'), DOCTOR = flag('doctor'), LAST = flag('last'), NO_OPEN = flag('no-open');
 const HOME = os.homedir();
+// 기본 폴더 (폴더 전환·파일 열기 창의 빠른 이동 버튼): 홈 · 데스크탑 · 다운로드 · 문서. Linux 는 XDG 사용자 폴더 이름(한글 '바탕화면' 등)을 따른다
+function places() {
+  let xdg = {};
+  try { for (const m of fs.readFileSync(path.join(HOME, '.config/user-dirs.dirs'), 'utf8').matchAll(/^XDG_(\w+)_DIR="?([^"\n]+)"?/gm)) xdg[m[1]] = m[2].replace(/^\$HOME/, HOME); } catch {}
+  const isDir = (p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } };
+  return [['home', HOME], ['desktop', xdg.DESKTOP || path.join(HOME, 'Desktop')], ['downloads', xdg.DOWNLOAD || path.join(HOME, 'Downloads')], ['documents', xdg.DOCUMENTS || path.join(HOME, 'Documents')]]
+    .filter(([k, p]) => k === 'home' || (p !== HOME && isDir(p))).map(([key, p]) => ({ key, path: p }));
+}
 const DEFAULT_ROOT = fs.realpathSync(path.resolve((args[0] || process.cwd()).replace(/^~(?=$|\/)/, HOME)));
 const PUBLIC = path.join(__dirname, 'public');
 const FAV_FILE = path.join(process.env.XDG_CONFIG_HOME || path.join(HOME, '.config'), 'shooting-star', 'favorites.json');
@@ -1551,7 +1559,7 @@ async function api(req, res, url, root) {
       return send(res, 200, await checkUpdate(url.searchParams.get('force') === '1'));
     case 'GET /api/info':
       getIndex(root); // 워크스페이스를 열면 인덱싱 시작
-      return send(res, 200, { app: 'shooting-star', root, name: path.basename(root) || root, home: HOME, last: readLast() || defaultWorkspace(), memoDir: ensureMemoDir(), version: VERSION, build: BUILD, dir: __dirname, pid: process.pid, platform: process.platform });
+      return send(res, 200, { app: 'shooting-star', root, name: path.basename(root) || root, home: HOME, places: places(), last: readLast() || defaultWorkspace(), memoDir: ensureMemoDir(), version: VERSION, build: BUILD, dir: __dirname, pid: process.pid, platform: process.platform });
     case 'GET /api/browse': { // 폴더 선택기: 절대경로의 하위 폴더 목록
       const dir = fs.realpathSync(path.resolve((p || defaultWorkspace()).replace(/^~(?=$|\/)/, HOME)));
       const ents = (await fsp.readdir(dir, { withFileTypes: true })).filter((e) => url.searchParams.get('dot') === '1' || !e.name.startsWith('.'));   // 숨김 항목은 '.' 로 시작하는 이름을 치고 있을 때만
