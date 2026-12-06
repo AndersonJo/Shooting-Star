@@ -5525,9 +5525,11 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === '-' || e.key === '_') { e.preventDefault(); setScale(contentScale - 0.1); }
   else if (e.key === '0') { e.preventDefault(); setScale(1); }
 }, true);
-document.addEventListener('wheel', (e) => { // ⌘/Ctrl + 휠, 트랙패드 핀치 (브라우저는 ctrlKey 로 전달)
-  if (!(e.ctrlKey || e.metaKey) || cur()?.kind === 'image') return;   // 이미지 탭에서는 뷰어가 처리
-  e.preventDefault(); setScale(contentScale + (e.deltaY < 0 ? 0.1 : -0.1));
+// ⌘/Ctrl + 휠·트랙패드 두 손가락 스크롤(핀치도 브라우저가 ctrlKey 휠로 전달해 구분할 수 없다)로는 글자 크기를 바꾸지 않는다 —
+// 실수로 자꾸 커지고 작아져서. 브라우저 페이지 확대도 막고, 글자 크기는 ⌘/Ctrl +/−/0 키로만
+document.addEventListener('wheel', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || cur()?.kind === 'image') return;   // 이미지 탭에서는 뷰어가 확대/축소를 처리
+  e.preventDefault();
 }, { passive: false });
 
 // ───────── 사이드바 리사이즈 ─────────
