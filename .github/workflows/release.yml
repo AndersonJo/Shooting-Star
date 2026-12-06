@@ -16,7 +16,7 @@ jobs:
           test "v$V" = "$GITHUB_REF_NAME" || { echo "tag $GITHUB_REF_NAME != package.json v$V"; exit 1; }
   macos:
     needs: check
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - name: build universal app
