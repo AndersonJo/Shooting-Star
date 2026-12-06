@@ -922,7 +922,7 @@ function renderContent() {
       if (fb.open) { clearTimeout(fb.timer); fb.timer = setTimeout(() => runFileFind(false), 120); }
       autosave(t);   // 입력을 멈추면 자동 저장 (설정)
     };
-    paint();
+    paint(); keepLeftOnMultiSel(ta);
     ta.onkeydown = (e) => {
       if (t.kind === 'md' && listEnter(e, ta)) return;
       if (indentKey(e, ta, t.kind === 'md')) return;
@@ -1731,6 +1731,70 @@ document.addEventListener('keydown', (e) => {
   else if (!e.shiftKey && k === 'k') fn = () => linkSel(ta);
   if (!fn) return;
   e.preventDefault(); e.stopImmediatePropagation(); fn();   // ⌘B(사이드바 토글) 등 전역 단축키보다 우선
+}, true);
+
+// 줄 주석 토글 (⌘/Ctrl+/, IntelliJ·PyCharm 처럼): 선택한 줄들(선택이 없으면 커서 줄)을 주석 처리/해제.
+// 빈 줄을 뺀 모든 줄이 이미 주석이면 해제, 아니면 가장 얕은 들여쓰기 위치에 'prefix ' 를 붙인다. 선택이 없으면 커서는 다음 줄로
+const CMT = (() => {
+  const m = {};
+  const add = (c, exts) => exts.split(' ').forEach((x) => { m[x] = c; });
+  add(['//'], 'js mjs cjs jsx ts tsx mts cts java kt kts scala groovy gradle go rs c h cc cpp cxx hpp hh cs swift dart php jsonc json5 proto scss less sass zig v sol');
+  add(['#'], 'py pyi pyw sh bash zsh fish yml yaml toml rb pl pm r jl tf tfvars hcl nix conf cfg properties env cmake mk dockerfile makefile gitignore dockerignore gitattributes editorconfig bashrc zshrc profile bash_profile ps1 coffee cr ex exs nim');
+  add(['--'], 'sql lua hs elm ada');
+  add([';'], 'ini clj cljs edn el lisp scm asm s');
+  add(['%'], 'tex sty erl m');
+  add(['<!--', '-->'], 'md markdown mdx html htm xml svg vue xhtml plist');
+  add(['/*', '*/'], 'css');
+  return m;
+})();
+// 여러 줄을 선택(끌기·Shift+↑↓·⌘A·주석 토글)할 때 브라우저가 선택 끝(긴 줄의 오른쪽)을 보이려고 가로 스크롤을 오른쪽으로 옮겨
+// 줄 앞부분이 안 보이게 되는 것을 막는다: 선택이 여러 줄에 걸쳐 있는 동안 가로 위치는 선택을 시작할 때의 위치로 고정.
+// 트랙패드·휠로 직접 가로 스크롤한 것은 그대로 둔다
+function keepLeftOnMultiSel(ta) {
+  let left = ta.scrollLeft, userAt = 0;
+  const multi = () => ta.selectionStart !== ta.selectionEnd && ta.value.lastIndexOf('\n', ta.selectionEnd - 1) >= ta.selectionStart;
+  ta.addEventListener('wheel', (e) => { if (e.deltaX || e.shiftKey) userAt = Date.now(); }, { passive: true });
+  ta.addEventListener('scroll', () => {
+    if (!multi() || Date.now() - userAt < 300) { left = ta.scrollLeft; return; }
+    if (ta.scrollLeft !== left) ta.scrollLeft = left;   // 다시 scroll 이벤트가 나 강조·줄번호 레이어도 맞춰진다
+  });
+}
+function cmtOf(path) {
+  const name = (path || '').split('/').pop().toLowerCase();
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : name;   // Makefile, Dockerfile, .gitignore 같은 이름도 그대로
+  return CMT[ext] || (/^(dockerfile|makefile|\.env)/.test(name) ? ['#'] : null);
+}
+function toggleComment(ta, [open, close = '']) {
+  const v = ta.value, a = ta.selectionStart, ranged = a !== ta.selectionEnd; let b = ta.selectionEnd;
+  if (ranged && v[b - 1] === '\n' && b - 1 > a) b--;   // 다음 줄 맨 앞까지 선택된 경우 그 줄은 제외
+  const ls0 = v.lastIndexOf('\n', a - 1) + 1, le = v.indexOf('\n', b), end = le < 0 ? v.length : le;
+  const lines = v.slice(ls0, end).split('\n'), body = lines.filter((l) => l.trim());
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const re = new RegExp('^(\\s*)' + esc(open) + ' ?(.*?)' + (close ? ' ?' + esc(close) + '\\s*$' : '$'));
+  const isCmt = (l) => re.test(l) && (!close || l.trimEnd().endsWith(close));
+  const un = body.length > 0 && body.every(isCmt);
+  const ind = Math.min(...(body.length ? body : lines).map((l) => l.match(/^\s*/)[0].length));
+  const out = lines.map((l) => {
+    if (un) return isCmt(l) ? l.replace(re, '$1$2') : l;
+    if (!l.trim() && body.length) return l;   // 빈 줄은 그대로 (한 줄짜리 빈 줄이면 주석만 넣는다)
+    return l.slice(0, ind) + open + ' ' + l.slice(ind) + (close ? ' ' + close : '');
+  });
+  const text = out.join('\n'); if (text === lines.join('\n')) return;
+  ta.focus(); ta.setSelectionRange(ls0, end);
+  document.execCommand('insertText', false, text);   // ⌘Z 로 되돌릴 수 있게
+  if (ranged) return ta.setSelectionRange(ls0, ls0 + text.length);
+  const nl = ta.value.indexOf('\n', ls0);   // 선택이 없으면 다음 줄로 (같은 열 근처) → 연달아 누르면 아래 줄들이 차례로
+  if (nl < 0) { const c = ls0 + Math.max(0, a - ls0 + (out[0].length - lines[0].length)); ta.setSelectionRange(c, c); return; }
+  const nEnd = ta.value.indexOf('\n', nl + 1), c = Math.min(nl + 1 + (a - ls0), nEnd < 0 ? ta.value.length : nEnd);
+  ta.setSelectionRange(c, c);
+}
+document.addEventListener('keydown', (e) => {
+  const ta = e.target; if (ta?.tagName !== 'TEXTAREA' || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.isComposing || e.code !== 'Slash') return;
+  if (!ta.classList.contains('editor') && !ta.classList.contains('sb-ta')) return;
+  const t = cur(); if (!t) return;
+  const c = t.kind === 'sql' ? ['--'] : ta.classList.contains('sb-ta') ? CMT.md : cmtOf(t.scriptPath || t.path);
+  if (!c) return;
+  e.preventDefault(); e.stopImmediatePropagation(); toggleComment(ta, c);
 }, true);
 // Home / End: 페이지 처음·끝이 아니라 현재 줄의 처음·끝으로 (macOS 기본 동작 대체 — 편집기·SQL·커밋 메시지 같은 textarea 와
 // 필터·검색·폼 같은 한 줄 입력칸 모두. ⌘/Ctrl 조합은 기본 동작 유지)
@@ -3795,7 +3859,7 @@ function sqlView(t) {
   };
 
   ta.addEventListener('input', () => { t.sql = ta.value; consPut(t); paint(); if (document.activeElement === ta) acShow(false); });
-  ta.addEventListener('blur', () => setTimeout(closeAc, 120));
+  ta.addEventListener('blur', () => setTimeout(closeAc, 120)); keepLeftOnMultiSel(ta);
   ta.addEventListener('click', closeAc);
   ta.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); t.run(); return; }
