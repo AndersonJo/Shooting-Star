@@ -716,7 +716,7 @@ function renderToolbar() {
   if (t.kind === 'history') return histToolbar(t, bar);
   if (t.kind === 'diff') {
     const seg = el('span', { className: 'seg' }, ...MODES.diff.map(([m, label]) => btn(label, '', () => { t.mode = m; store.set('diffMode', m); renderToolbar(); renderContent(); }, t.mode === m ? 'on' : '')));
-    bar.replaceChildren(el('span', { className: 'path' }), seg, el('span', { className: 'sep' }),
+    bar.replaceChildren(el('span', { className: 'path' }), seg, diffWrapBtn(renderContent), el('span', { className: 'sep' }),
       ...(t.rel && !t.gone ? [btn('파일 열기', '이 파일을 편집기로 열기', () => openFile(t.rel, isHtml(t.rel) ? 'edit' : undefined))] : []),
       btn('새로고침', '변경 내용 다시 계산', () => loadDiff(t)));
     return;
@@ -2558,9 +2558,12 @@ function diffView(t) {
   if (!d.hunks.length) { box.append(el('div', { className: 'dv-msg', textContent: d.bin ? '바이너리 파일이라 변경 내용을 표시할 수 없습니다.' : '변경 내용이 없습니다. (이미 커밋되었거나 되돌려졌을 수 있습니다)' })); return box; }
   box.append(diffTable(d, t.mode)); return box;
 }
+// diff 의 긴 줄: 자동 줄바꿈(기본) | 한 줄 그대로 두고 가로 스크롤. 히스토리·diff 탭 툴바의 '줄바꿈' 버튼으로 전환 (기억)
+let diffWrap = store.get('diffWrap', true);
+const diffWrapBtn = (redraw) => btn('줄바꿈', diffWrap ? '긴 줄 자동 줄바꿈 켜짐 — 누르면 한 줄로 두고 가로 스크롤' : '긴 줄을 한 줄로 (가로 스크롤) — 누르면 자동 줄바꿈', () => { diffWrap = !diffWrap; store.set('diffWrap', diffWrap); renderToolbar(); redraw(); }, diffWrap ? 'on' : '');
 function diffTable(d, mode) {   // parseDiff 결과 → 표 (통합 / 나란히)
   const split = mode === 'split', td = (cls, text) => el('td', { className: cls, textContent: text ?? '' });
-  const tbl = el('table', { className: 'dv ' + (split ? 'sp' : 'un') });
+  const tbl = el('table', { className: 'dv ' + (split ? 'sp' : 'un') + (diffWrap ? '' : ' nowrap') });
   tbl.append(el('colgroup', {}, ...(split ? ['ln', 'cd', 'ln', 'cd'] : ['ln', 'ln', 'sg', 'cd']).map((c) => el('col', { className: c }))));
   for (const h of d.hunks) {
     tbl.append(el('tr', { className: 'hh' }, Object.assign(td('', h.head), { colSpan: 4 })));
@@ -3029,7 +3032,7 @@ async function loadRefs(t, sha, box) {
 function histToolbar(t, bar) {
   const w = t.repo.web, ref = t.repo.branch && t.repo.branch !== 'HEAD' ? t.repo.branch : t.repo.head;
   const seg = el('span', { className: 'seg' }, ...MODES.diff.map(([m, label]) => btn(label, '', () => { t.mode = m; store.set('diffMode', m); renderToolbar(); drawHistDetail(t); }, t.mode === m ? 'on' : '')));
-  const items = [el('span', { className: 'path' }), seg, el('span', { className: 'sep' })];
+  const items = [el('span', { className: 'path' }), seg, diffWrapBtn(() => drawHistDetail(t)), el('span', { className: 'sep' })];
   if (t.scope === 'file' || t.scope === 'lines') items.push(btn('파일 열기', '이 파일을 편집기로 열기', () => openFile(t.src, isHtml(t.src) ? 'edit' : undefined, t.range ? { line: t.range.a } : undefined)));
   if (w && ref) items.push(btn(`↗ ${webName(w)}`, `${webName(w)}의 커밋 기록 페이지 열기`, () => window.open(webUrl(w, 'history', { ref, path: t.scope === 'repo' ? '' : t.rel }), '_blank')));
   items.push(btn('↻', '다시 불러오기', () => histReload(t)));

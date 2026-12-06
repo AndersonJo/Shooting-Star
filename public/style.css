@@ -993,6 +993,11 @@ table.dv tr.add td, table.dv td.add { background: color-mix(in srgb, var(--ok) 1
 table.dv tr.del td, table.dv td.del { background: color-mix(in srgb, var(--err) 15%, transparent); }
 table.dv td.none { background: var(--bg2, var(--hover)); }
 table.dv.sp td.cd:nth-child(2) { border-right: 1px solid var(--bd); }
+/* 줄바꿈 끔: 긴 줄은 한 줄 그대로, 표가 넓어지면 가로 스크롤 */
+table.dv.nowrap { table-layout: auto; width: max-content; min-width: 100%; }
+table.dv.nowrap td.cd { white-space: pre; overflow-wrap: normal; }
+table.dv.nowrap td.ln { min-width: 40px; } table.dv.nowrap td.sg { min-width: 14px; }
+table.dv.nowrap tr.hh td { white-space: pre; }
 
 /* 트리 이름 검색 (speed search) */
 #tsearch { display: flex; align-items: center; gap: 6px; padding: 4px 8px; border-bottom: 1px solid var(--bd); background: var(--bg3); font-size: 12px; }
