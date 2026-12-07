@@ -537,7 +537,7 @@ async function leaveOk(what) {
   if (d.length && !await uiConfirm(`저장하지 않은 변경이 있습니다 (탭 ${d.length}개)\n${d.slice(0, 5).map((t) => ' · ' + t.path).join('\n')}\n\n${what}`, { ok: '버리고 계속', danger: true })) return false;
   leaving = true; setTimeout(() => { leaving = false; }, 3000); return true;
 }
-window.ssReload = async () => { if (await leaveOk('그래도 새로고침할까요?')) location.reload(); };   // 앱 메뉴의 새로고침(⌘R)이 부른다
+window.ssReload = async () => { if (Date.now() - fb.rAt < 800) return; if (await leaveOk('그래도 새로고침할까요?')) location.reload(); };   // 앱 메뉴의 새로고침(⌘R)이 부른다
 window.addEventListener('beforeunload', (e) => {
   if (leaving) return;   // 이미 물어봤다
   const d = state.tabs.filter(dirty); if (!d.length) return;
@@ -1881,6 +1881,9 @@ document.addEventListener('keydown', (e) => {
   else if (k === ',') { e.preventDefault(); $('#settings') && !$('#settings').hidden ? ($('#settings').hidden = true) : openSettings(); }
   else if (k === 'f' && e.shiftKey) { e.preventDefault(); openFind(); }
   else if (k === 'f' && !e.shiftKey && !e.altKey) { e.preventDefault(); openFileFind(); }
+  else if (((k === 'r' && !e.altKey) || (e.code === 'KeyF' && e.altKey && IS_MAC) || (k === 'h' && !IS_MAC && !e.altKey)) && !e.shiftKey && canReplace()) { // 바꾸기: ⌘R / Ctrl+R (PyCharm), ⌥⌘F · Ctrl+H (VS Code). 편집할 수 없는 화면에선 ⌘R 은 새로고침 그대로
+    e.preventDefault(); fb.rAt = Date.now(); openFileReplace();
+  }
   else if (k === 'g' && fb.open) { e.preventDefault(); stepFind(e.shiftKey ? -1 : 1); }
   else if (e.code === 'KeyL' && e.altKey) { e.preventDefault(); prettify(); }
   else if (k === 'e' && cur() && MODES[cur().kind]) { // 보기 ↔ 편집
@@ -4003,7 +4006,7 @@ document.querySelectorAll('#activity .act').forEach((b) => {
 
 // ───────── 문서 안에서 찾기 (⌘/Ctrl+F) ─────────
 // 편집기: 원문에서 찾아 입력창 뒤의 표시 레이어(pre.fm)에 모든 일치를 칠한다. 보기 모드(마크다운/CSV/트리): 화면 텍스트에서 직접 찾아 <mark> 로 감싼다.
-const fb = { open: false, q: '', matches: [], idx: -1, dom: false, built: false, timer: 0, opts: store.get('fbopts', { case: false, word: false, regex: false }) };
+const fb = { open: false, q: '', matches: [], idx: -1, dom: false, built: false, timer: 0, repl: false, rAt: 0, opts: store.get('fbopts', { case: false, word: false, regex: false }) };
 const FIND_ROOTS = '#preview, .smart-doc, .dvbox, .hv-detail, .blv, .rv-out';   // 보기 모드에서 화면 텍스트를 찾는 영역 (diff 포함)
 const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function fbRegex() {
@@ -4022,8 +4025,19 @@ function buildFileFind() {
     b.onclick = () => { fb.opts[key] = !fb.opts[key]; b.classList.toggle('on', fb.opts[key]); store.set('fbopts', fb.opts); runFileFind(true); q.focus(); };
     return b;
   };
-  bar.append(q, el('span', { id: 'fb-count' }), btn('↑', '이전 (Shift+Enter)', () => stepFind(-1)), btn('↓', '다음 (Enter)', () => stepFind(1)),
-    tg('case', 'Cc', '대소문자 구분'), tg('word', 'W', '단어 단위'), tg('regex', '.*', '정규식'), btn('✕', '닫기 (Esc)', closeFileFind));
+  const R = IS_MAC ? '⌘R' : 'Ctrl+R';
+  const rq = el('input', { id: 'fb-r', placeholder: '바꿀 내용…', autocomplete: 'off', spellcheck: false, value: store.get('fbr', '') });
+  const tgl = btn('⇄', `바꾸기 열기/닫기 (${R})`, () => setReplace(!fb.repl)); tgl.id = 'fb-tgl';
+  bar.append(el('div', { className: 'fb-row' }, tgl, q, el('span', { id: 'fb-count' }), btn('↑', '이전 (Shift+Enter)', () => stepFind(-1)), btn('↓', '다음 (Enter)', () => stepFind(1)),
+    tg('case', 'Cc', '대소문자 구분'), tg('word', 'W', '단어 단위'), tg('regex', '.*', '정규식 (바꿀 내용에 $1 사용 가능)'), btn('✕', '닫기 (Esc)', closeFileFind)),
+    el('div', { className: 'fb-row', id: 'fb-rrow', hidden: true }, rq, btn('바꾸기', '현재 일치를 바꾸고 다음으로 (Enter)', replaceOne), btn('모두 바꾸기', `모두 바꾸기 (${IS_MAC ? '⌘' : 'Ctrl+'}Enter)`, replaceAll)));
+  rq.oninput = () => store.set('fbr', rq.value);
+  rq.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey || e.altKey)) { e.preventDefault(); replaceAll(); }
+    else if (e.key === 'Enter') { e.preventDefault(); replaceOne(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeFileFind(); }
+  };
   q.oninput = () => { fb.q = q.value; clearTimeout(fb.timer); fb.timer = setTimeout(() => runFileFind(true), 100); };
   q.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;   // 한글 조합을 끝내는 Enter/화살표는 건너뛴다
@@ -4032,20 +4046,70 @@ function buildFileFind() {
   };
 }
 const placeFindBar = () => { $('#fbar').style.top = ($('#content').offsetTop + 8) + 'px'; };
-function openFileFind() {
+// 바꾸기는 원문(편집기)에서만: 보기 모드면 편집 모드로 바꾼다. 편집할 수 없는 화면이면 false
+function ensureEditor() {
+  if ($('textarea.editor')) return true;
+  const t = cur(), ms = t && !t.blame && MODES[t.kind]?.map((m) => m[0]);
+  if (!ms?.includes('edit')) return false;
+  t.mode = 'edit'; persistTabs(); renderToolbar(); renderContent(); return !!$('textarea.editor');
+}
+const canReplace = () => { const t = cur(); return !!t && !t.blame && !!MODES[t.kind]?.some((m) => m[0] === 'edit'); };
+function setReplace(on) {
+  if (on && !ensureEditor()) { toast('이 화면에서는 바꾸기를 쓸 수 없습니다'); on = false; }
+  fb.repl = on; $('#fb-rrow').hidden = !on; $('#fb-tgl').classList.toggle('on', on);
+  if (on) { $('#fb-r').focus(); $('#fb-r').select(); } else $('#fb-q').focus();
+}
+function openFileReplace() { openFileFind(true); }
+function openFileFind(repl = false) {
   if (!cur() || cur().kind === 'image' || cur().kind === 'file') return;
   buildFileFind();
+  if (repl && !ensureEditor()) { toast('이 화면에서는 바꾸기를 쓸 수 없습니다'); repl = false; }
   const ta = $('textarea.editor'); let sel = '';
   if (ta && ta.selectionEnd > ta.selectionStart) sel = ta.value.slice(ta.selectionStart, ta.selectionEnd); else sel = String(getSelection());
   const q = $('#fb-q');
   if (sel && !sel.includes('\n') && sel.length < 200) q.value = sel; else if (!q.value) q.value = store.get('fbq', '');
-  fb.q = q.value; fb.open = true; $('#fbar').hidden = false; placeFindBar(); q.focus(); q.select();
+  fb.q = q.value; fb.open = true; $('#fbar').hidden = false; placeFindBar();
+  fb.repl = repl; $('#fb-rrow').hidden = !repl; $('#fb-tgl').classList.toggle('on', repl);
   runFileFind(true);
+  if (repl && q.value) { $('#fb-r').focus(); $('#fb-r').select(); } else { q.focus(); q.select(); }   // 찾을 말이 이미 있으면 바로 바꿀 내용 입력
+}
+// 바꿀 문자열: 정규식이면 $1·$& 등 사용, 아니면 그대로
+function replText(src, re) {
+  const r = $('#fb-r').value;
+  return fb.opts.regex ? src.replace(new RegExp(re.source, re.flags.replace('g', '')), r) : r;
+}
+function taReplace(ta, s, e, text) { // 실행취소(⌘Z)가 되도록 execCommand 우선
+  ta.focus(); ta.setSelectionRange(s, e);
+  const ok = text ? document.execCommand('insertText', false, text) : document.execCommand('delete');
+  if (!ok) { ta.setRangeText(text, s, e, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); }
+}
+function replaceOne() {
+  const ta = $('textarea.editor'), re = fbRegex();
+  if (!ta || fb.dom) { setReplace(true); return; }
+  if (!re || re === 'bad') return;
+  const m = fb.matches[fb.idx]; if (!m) return;
+  const top = ta.scrollTop, rep = replText(ta.value.slice(m.s, m.e), re);
+  taReplace(ta, m.s, m.e, rep); ta.setSelectionRange(m.s + rep.length, m.s + rep.length); ta.scrollTop = top;
+  clearTimeout(fb.timer); runFileFind(true);   // 바꾼 자리 다음 일치로
+  $('#fb-r').focus();
+}
+function replaceAll() {
+  const ta = $('textarea.editor'), re = fbRegex();
+  if (!ta || fb.dom) { setReplace(true); return; }
+  if (!re || re === 'bad') return;
+  const v = ta.value, r = new RegExp(re.source, re.flags), rv = $('#fb-r').value; let n = 0, a = -1, b = -1, m;
+  while ((m = r.exec(v))) { if (!m[0]) { r.lastIndex++; continue; } n++; if (a < 0) a = m.index; b = m.index + m[0].length; }
+  if (!n) { toast('바꿀 것이 없습니다'); return; }
+  const mid = v.slice(a, b).replace(new RegExp(re.source, re.flags), fb.opts.regex ? rv : (x) => (x ? rv : x));   // 첫 일치~마지막 일치 구간만 한 번에 바꾼다 (실행취소 한 번)
+  const top = ta.scrollTop;
+  taReplace(ta, a, b, mid); ta.setSelectionRange(a, a); ta.scrollTop = top;
+  clearTimeout(fb.timer); runFileFind(false);
+  $('#fb-r').focus(); toast(`${n}개 바꿈`);
 }
 function closeFileFind() {
   if (!fb.open) return;
   const m = fb.matches[fb.idx], ta = $('textarea.editor'), wasDom = fb.dom;
-  fb.open = false; $('#fbar').hidden = true; clearFindMarks(); fb.matches = []; fb.idx = -1;
+  fb.open = false; fb.repl = false; $('#fbar').hidden = true; clearFindMarks(); fb.matches = []; fb.idx = -1;
   if (ta) { ta.focus(); if (m && !wasDom) ta.setSelectionRange(m.s, m.e); }   // 닫으면 현재 일치를 선택한 채 편집기로 돌아간다
 }
 function clearFindMarks() {
