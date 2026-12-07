@@ -4028,9 +4028,16 @@ function buildFileFind() {
   const R = IS_MAC ? '⌘R' : 'Ctrl+R';
   const rq = el('input', { id: 'fb-r', placeholder: '바꿀 내용…', autocomplete: 'off', spellcheck: false, value: store.get('fbr', '') });
   const tgl = btn('⇄', `바꾸기 열기/닫기 (${R})`, () => setReplace(!fb.repl)); tgl.id = 'fb-tgl';
+  const pct = el('input', { id: 'fb-pct', type: 'number', min: 1, max: 100, value: 100, title: '바꿀 비율(%) — 100 보다 작으면 일치 항목 중 이 비율만 무작위로 골라 바꿉니다' });
+  const all = btn('모두 바꾸기', `모두 바꾸기 / 비율만큼 바꾸기 (${IS_MAC ? '⌘' : 'Ctrl+'}Enter)`, replaceAll); all.id = 'fb-all';
+  pct.oninput = drawReplaceAll;
+  pct.onkeydown = (e) => {
+    if (e.key === 'Enter') { e.preventDefault(); replaceAll(); }
+    else if (e.key === 'Escape') { e.preventDefault(); closeFileFind(); }
+  };
   bar.append(el('div', { className: 'fb-row' }, tgl, q, el('span', { id: 'fb-count' }), btn('↑', '이전 (Shift+Enter)', () => stepFind(-1)), btn('↓', '다음 (Enter)', () => stepFind(1)),
     tg('case', 'Cc', '대소문자 구분'), tg('word', 'W', '단어 단위'), tg('regex', '.*', '정규식 (바꿀 내용에 $1 사용 가능)'), btn('✕', '닫기 (Esc)', closeFileFind)),
-    el('div', { className: 'fb-row', id: 'fb-rrow', hidden: true }, rq, btn('바꾸기', '현재 일치를 바꾸고 다음으로 (Enter)', replaceOne), btn('모두 바꾸기', `모두 바꾸기 (${IS_MAC ? '⌘' : 'Ctrl+'}Enter)`, replaceAll)));
+    el('div', { className: 'fb-row', id: 'fb-rrow', hidden: true }, rq, btn('바꾸기', '현재 일치를 바꾸고 다음으로 (Enter)', replaceOne), pct, el('span', { className: 'fb-unit', textContent: '%' }), all));
   rq.oninput = () => store.set('fbr', rq.value);
   rq.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;
@@ -4068,6 +4075,7 @@ function openFileFind(repl = false) {
   if (ta && ta.selectionEnd > ta.selectionStart) sel = ta.value.slice(ta.selectionStart, ta.selectionEnd); else sel = String(getSelection());
   const q = $('#fb-q');
   if (sel && !sel.includes('\n') && sel.length < 200) q.value = sel; else if (!q.value) q.value = store.get('fbq', '');
+  if (!fb.open) { $('#fb-pct').value = 100; drawReplaceAll(); }   // 지난번 비율이 남아 일부만 바뀌지 않도록 새로 열 때는 100%
   fb.q = q.value; fb.open = true; $('#fbar').hidden = false; placeFindBar();
   fb.repl = repl; $('#fb-rrow').hidden = !repl; $('#fb-tgl').classList.toggle('on', repl);
   runFileFind(true);
@@ -4095,18 +4103,42 @@ function replaceOne() {
   clearTimeout(fb.timer); runFileFind(true);   // 바꾼 자리 다음 일치로
   $('#fb-r').focus();
 }
+// 바꿀 비율(%): 비었거나 범위를 벗어난 값이면 null
+function replPct() { const p = Number($('#fb-pct').value); return p > 0 && p <= 100 ? p : null; }
+function drawReplaceAll() { const p = replPct(); $('#fb-all').textContent = p === null || p === 100 ? '모두 바꾸기' : `${p}% 바꾸기`; }
+// 정규식 바꿀 문자열의 $$ · $& · $` · $' · $1 · $<이름> 풀기 (String.replace 와 같은 규칙)
+function expandRepl(r, m) {
+  return r.replace(/\$(\$|&|`|'|\d{1,2}|<([^>]*)>)/g, (all, k, name) => {
+    if (k === '$') return '$';
+    if (k === '&') return m[0];
+    if (k === '`') return m.input.slice(0, m.index);
+    if (k === "'") return m.input.slice(m.index + m[0].length);
+    if (k[0] === '<') return m.groups ? m.groups[name] ?? '' : all;
+    let n = Number(k), rest = '';
+    if (n >= m.length && k.length === 2) { n = Number(k[0]); rest = k[1]; }
+    return n > 0 && n < m.length ? (m[n] ?? '') + rest : all;
+  });
+}
 function replaceAll() {
   const ta = $('textarea.editor'), re = fbRegex();
   if (!ta || fb.dom) { setReplace(true); return; }
   if (!re || re === 'bad') return;
-  const v = ta.value, r = new RegExp(re.source, re.flags), rv = $('#fb-r').value; let n = 0, a = -1, b = -1, m;
-  while ((m = r.exec(v))) { if (!m[0]) { r.lastIndex++; continue; } n++; if (a < 0) a = m.index; b = m.index + m[0].length; }
-  if (!n) { toast('바꿀 것이 없습니다'); return; }
-  const mid = v.slice(a, b).replace(new RegExp(re.source, re.flags), fb.opts.regex ? rv : (x) => (x ? rv : x));   // 첫 일치~마지막 일치 구간만 한 번에 바꾼다 (실행취소 한 번)
+  const p = replPct(); if (p === null) { toast('비율은 1~100 사이로 입력하세요'); return; }
+  const v = ta.value, r = new RegExp(re.source, re.flags), rv = $('#fb-r').value, found = []; let m;
+  while ((m = r.exec(v))) { if (!m[0]) { r.lastIndex++; continue; } found.push(m); }
+  if (!found.length) { toast('바꿀 것이 없습니다'); return; }
+  let picked = found;
+  if (p < 100) { // 일치 항목 중 비율만큼(반올림, 최소 1개) 무작위로 고른 뒤 문서 순서로
+    const k = Math.max(1, Math.round(found.length * p / 100)), pool = found.slice();
+    for (let i = 0; i < k; i++) { const j = i + Math.floor(Math.random() * (pool.length - i)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
+    picked = pool.slice(0, k).sort((x, y) => x.index - y.index);
+  }
+  const a = picked[0].index; let b = a, mid = '';   // 첫 대상~마지막 대상 구간만 한 번에 바꾼다 (실행취소 한 번)
+  for (const x of picked) { mid += v.slice(b, x.index) + (fb.opts.regex ? expandRepl(rv, x) : rv); b = x.index + x[0].length; }
   const top = ta.scrollTop;
   taReplace(ta, a, b, mid); ta.setSelectionRange(a, a); ta.scrollTop = top;
   clearTimeout(fb.timer); runFileFind(false);
-  $('#fb-r').focus(); toast(`${n}개 바꿈`);
+  $('#fb-r').focus(); toast(p < 100 ? `${found.length}개 중 ${picked.length}개 바꿈` : `${picked.length}개 바꿈`);
 }
 function closeFileFind() {
   if (!fb.open) return;
