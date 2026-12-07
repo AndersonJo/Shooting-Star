@@ -4109,7 +4109,7 @@ function replaceAll() {
 function closeFileFind() {
   if (!fb.open) return;
   const m = fb.matches[fb.idx], ta = $('textarea.editor'), wasDom = fb.dom;
-  fb.open = false; fb.repl = false; $('#fbar').hidden = true; clearFindMarks(); fb.matches = []; fb.idx = -1;
+  fb.open = false; fb.repl = false; $('#fbar').hidden = true; clearFindMarks(); fb.matches = []; fb.idx = -1; drawFindMarks();
   if (ta) { ta.focus(); if (m && !wasDom) ta.setSelectionRange(m.s, m.e); }   // 닫으면 현재 일치를 선택한 채 편집기로 돌아간다
 }
 function clearFindMarks() {
@@ -4163,7 +4163,8 @@ function drawFindCount(re) {
 }
 function gotoFind(i, scroll = true) {
   const n = fb.matches.length; fb.idx = n ? ((i % n) + n) % n : -1; drawFindCount();
-  const m = fb.matches[fb.idx]; if (!m) { renderFM(); return; }
+  const m = fb.matches[fb.idx]; if (!m) { renderFM(); drawFindMarks(); return; }
+  drawFindMarks();
   if (fb.dom) {
     document.querySelectorAll(FIND_ROOTS.replace(/,|$/g, ' mark.fmd.cur$&')).forEach((x) => x.classList.remove('cur'));
     m.classList.add('cur'); if (scroll) m.scrollIntoView({ block: 'center', inline: 'nearest' });
@@ -4173,6 +4174,42 @@ function gotoFind(i, scroll = true) {
     taScrollTo(ta, ta.value.split('\n'), lines.length, lines.at(-1).length);
   }
 }
+// 스크롤바 위에 일치 위치를 색 줄로 표시 (PyCharm 처럼). 클릭하면 그 일치로 이동
+function drawFindMarks() {
+  let ov = $('#fmarks');
+  const ta = $('textarea.editor'), n = fb.matches.length;
+  let box = null, ys = [];
+  if (fb.open && n) {
+    if (!fb.dom && ta) { // 편집기: 표시 레이어(pre.fm)의 mark 위치 = 줄바꿈까지 반영한 실제 위치
+      const fm = $('pre.fm'); box = ta;
+      const H = fm?.scrollHeight || ta.scrollHeight;
+      if (fm && H) ys = [...fm.querySelectorAll('mark.fm')].map((mk) => mk.offsetTop / H);
+    } else if (fb.dom) { // 보기 모드: 첫 mark 의 스크롤 컨테이너 기준
+      let p = fb.matches[0].parentElement;
+      while (p && p !== document.body) { const o = getComputedStyle(p).overflowY; if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) break; p = p.parentElement; }
+      if (p && p !== document.body) {
+        box = p; const r = p.getBoundingClientRect(), H = p.scrollHeight;
+        ys = fb.matches.map((mk) => (mk.getBoundingClientRect().top - r.top - p.clientTop + p.scrollTop) / H);
+      }
+    }
+  }
+  if (fmRO.box !== box) { fmRO.ro.disconnect(); fmRO.box = box; if (box) fmRO.ro.observe(box); }   // 레이아웃이 바뀌면(사이드바·분할 크기) 다시 그림
+  if (!box || !ys.length) { if (ov) ov.hidden = true; return; }
+  if (!ov) {
+    ov = el('div', { id: 'fmarks' }); document.body.append(ov);
+    ov.addEventListener('mousedown', (e) => { const i = e.target.dataset?.i; if (i == null) return; e.preventDefault(); gotoFind(+i); });
+  }
+  const r = box.getBoundingClientRect(), bw = box.offsetWidth - box.clientWidth - box.clientLeft * 2, w = Math.max(bw, 8);
+  const h = box.clientHeight, top = r.top + box.clientTop;
+  Object.assign(ov.style, { left: (r.right - box.clientLeft - w) + 'px', top: top + 'px', width: w + 'px', height: h + 'px' });
+  const seen = new Map(), cur = fb.idx;   // 같은 픽셀 줄은 하나로 (현재 일치는 따로 강조)
+  ys.forEach((y, i) => { const px = Math.min(h - 3, Math.max(0, Math.round(y * h))); if (!seen.has(px) || i === cur) seen.set(px, i); });
+  const frag = document.createDocumentFragment();
+  for (const [px, i] of seen) { const d = el('div', { className: 'fmk' + (i === cur ? ' cur' : '') }); d.style.top = px + 'px'; d.dataset.i = i; frag.append(d); }
+  ov.replaceChildren(frag); ov.hidden = false;
+}
+const fmRO = { box: null, ro: new ResizeObserver(() => { if (fb.open) requestAnimationFrame(drawFindMarks); }) };
+addEventListener('resize', () => { if (fb.open) drawFindMarks(); });
 const stepFind = (d) => { if (fb.matches.length) gotoFind(fb.idx + d); };
 function renderFM() { // 입력창 뒤 레이어: 모든 일치(+현재 일치)를 칠한다
   const fm = $('pre.fm'), ta = $('textarea.editor'); if (!fm || !ta) return;
