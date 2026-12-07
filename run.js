@@ -68,7 +68,31 @@ function normalizeManifest(m) {
     }
     if (!Object.keys(out.presets).length) delete out.presets;
   }
+  if (m.service != null) {   // 오래 떠 있는 서버를 켜는 스크립트: check 주소가 답하면 켜짐 → UI 의 ▶ 실행이 ■ 끄기(stop 값으로 실행)로 바뀐다
+    const s = m.service;
+    if (!s || typeof s !== 'object' || Array.isArray(s)) throw err('service 는 { check: URL, stop: { 파라미터: 값 } } 형태');
+    const check = String(s.check || '');
+    if (!/^https?:\/\/\S+$/i.test(check)) throw err('service.check 는 켜져 있는지 확인할 http(s) URL 이어야 합니다');
+    const stop = s.stop == null ? {} : s.stop;
+    if (typeof stop !== 'object' || Array.isArray(stop)) throw err('service.stop 은 { 파라미터: 값 } 형태 (끌 때 실행할 값)');
+    out.service = { check, stop: {} };
+    for (const [k, v] of Object.entries(stop)) {
+      const p = out.params.find((x) => x.name === k);
+      if (!p) throw err(`service.stop: 알 수 없는 파라미터 ${k}`);
+      out.service.stop[k] = coerce(p, v);
+    }
+  }
   return out;
+}
+// service.check 주소가 답하는지 (켜짐/꺼짐). 5xx·연결 실패·3초 초과 = 꺼짐
+async function serviceState(m) {
+  if (!m.service) throw err(`service 가 없는 스크립트: ${m.name}`, 404);
+  try {
+    const r = await fetch(m.service.check, { signal: AbortSignal.timeout(3000), redirect: 'manual' });
+    return { up: r.status < 500, status: r.status, check: m.service.check };
+  } catch (e) {
+    return { up: false, status: 0, check: m.service.check, error: String(e.cause?.code || e.name || e.message) };
+  }
 }
 const scriptPath = (m) => (path.isAbsolute(m.script) ? m.script : path.join(SCRIPTS, m.script));
 const manifestFile = (name) => MANIFEST_EXT.map((e) => path.join(DIR, name + e)).find((f) => fs.existsSync(f));
@@ -94,7 +118,7 @@ function get(name) {
 }
 function toYaml(m, extra) {   // 사람이 읽고 고치기 좋은 순서로
   const o = {};
-  for (const k of ['name', 'description', 'script', 'interpreter', 'cwd', 'danger', 'color', 'pty', 'secrets', 'params', 'presets']) if (m[k] !== undefined && !(k === 'params' && !m[k].length)) o[k] = m[k];
+  for (const k of ['name', 'description', 'script', 'interpreter', 'cwd', 'danger', 'color', 'pty', 'secrets', 'params', 'presets', 'service']) if (m[k] !== undefined && !(k === 'params' && !m[k].length)) o[k] = m[k];
   if (o.params) o.params = o.params.map(({ as, ...p }) => (as === 'flag' ? p : { ...p, as }));   // 기본값은 생략
   Object.assign(o, extra);
   return YAML.dump(o, { lineWidth: -1, noRefs: true });
@@ -475,6 +499,7 @@ YAML
 - \`ss run template [bash|python|node]\` prints a fully commented template — use it if unsure of a field.
 - Instead of \`code:\`, \`script: ./path/file.py\` registers an existing file (path relative to the YAML, or cwd for stdin); \`--link\` references it in place instead of copying.
 - Other param fields: \`required: true\`, \`as: flag\` (default → \`--name value\`) | \`env\` | \`positional\`, \`flag: "-k"\` (custom flag text).
+- A script that starts a long-running server can declare \`service: { check: http://host:port/health, stop: { action: stop } }\`: while \`check\` answers (any HTTP status below 500), the UI shows ● 켜짐 and its ▶ 실행 button becomes ■ 끄기, which runs the script with the \`stop\` values.
 - Every param is also exported as env \`SS_PARAM_<NAME>\` (bool → 1/0), so scripts may read env instead of parsing argv.
 - Optional: \`cwd: ~/dir\`, \`interpreter: python3 -u\` (default: inferred from extension; otherwise the file must be executable).
 - Runs shown in a terminal or the UI get FORCE_COLOR/CLICOLOR_FORCE/TERM=xterm-256color so tools keep their colors (the UI renders ANSI). Set \`color: false\` if the script parses command output that colors would break.
@@ -685,4 +710,4 @@ async function cli(argv) {
   } catch (e) { console.error(e.message); return e.status === 404 ? 127 : 2; }
 }
 
-module.exports = { DIR, loginEnv, envInfo, gitInfo, workdirOf, list, get, add, addFromText, exportYaml, remove, start, kill, jobs, history, readLog, logPath, findRun, runInfoText, normalizeManifest, contextText, install, cli, scriptPath, err };
+module.exports = { DIR, serviceState, loginEnv, envInfo, gitInfo, workdirOf, list, get, add, addFromText, exportYaml, remove, start, kill, jobs, history, readLog, logPath, findRun, runInfoText, normalizeManifest, contextText, install, cli, scriptPath, err };

@@ -1286,6 +1286,8 @@ async function api(req, res, url, root) {
       const job = RUN.start(RUN.get(name), params && typeof params === 'object' ? params : {}, { cwd: root, source: 'ui', shellEnv: true, color: true, pty: { cols, rows }, preset: typeof preset === 'string' && preset ? preset : null });
       return send(res, 200, { id: job.id, cmdline: job.cmdline, cwd: job.cwd, git: job.git, startedAt: job.startedAt });
     }
+    case 'GET /api/run/service':   // service 스크립트가 띄운 서버가 지금 켜져 있는지 (UI 의 ▶ 실행 ↔ ■ 끄기)
+      return send(res, 200, await RUN.serviceState(RUN.get(url.searchParams.get('name') || '')));
     case 'GET /api/run/where': { // 실행 전 미리보기: 어디서(작업 폴더) 어떤 브랜치로 실행되는지
       const dir = RUN.workdirOf(RUN.get(url.searchParams.get('name') || ''), root);
       return send(res, 200, { cwd: dir, git: RUN.gitInfo(dir) });

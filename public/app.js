@@ -3391,12 +3391,24 @@ function runView(t) {
   const out = el('pre', { className: 'rv-out' }), st = el('span', { className: 'rv-st' }), term = new Term(out); t.term = term;
   if (t.out) term.write(t.out);
   const go = el('button', { className: 'go', textContent: t.viewing ? '▶ 다시 실행' : '▶ 실행', title: '실행 (⌘/Ctrl+Enter)' }), stop = el('button', { textContent: '■ 중지', hidden: true });
-  const paint = () => { const s = t.status; st.className = 'rv-st ' + (s?.cls || ''); st.textContent = s?.text || ''; go.disabled = !!t.job; stop.hidden = !t.job;
+  // service 스크립트 (manifest 의 service: {check, stop}): 띄운 서버가 답하는 동안 ▶ 실행 자리에 ■ 끄기 (stop 값으로 실행)
+  const svcStop = m.service ? Object.entries(m.service.stop).map(([k, v]) => `--${k} ${v}`).join(' ') : '';
+  const off = el('button', { className: 'go off', textContent: '■ 끄기', hidden: true, title: `서버 끄기 — ${m.name} ${svcStop}` });
+  const svc = el('span', { className: 'rv-svc', hidden: !m.service });
+  const paintSvc = () => {
+    const up = t.svc?.up;
+    svc.className = 'rv-svc ' + (up === true ? 'on' : up === false ? 'off' : '');
+    svc.textContent = up === true ? '● 켜짐' : up === false ? '○ 꺼짐' : '확인 중…';
+    svc.title = m.service ? `${m.service.check}${t.svc?.status ? ' → ' + t.svc.status : t.svc?.error ? ' → ' + t.svc.error : ''} (10초마다 확인)` : '';
+    const showOff = !!m.service && up === true && !t.job;
+    off.hidden = !showOff; go.hidden = showOff;
+  };
+  const paint = () => { const s = t.status; st.className = 'rv-st ' + (s?.cls || ''); st.textContent = s?.text || ''; go.disabled = !!t.job; stop.hidden = !t.job; paintSvc();
     const idle = !t.job && !t.viewing && !t.out; out.hidden = idle; top.classList.toggle('idle', idle); clear.hidden = cp.hidden = idle; };   // 실행 전엔 터미널을 숨기고, 실행하면 보여준다
   const refind = () => { if (fb.open && t.path === state.active) { clearTimeout(t.findT); t.findT = setTimeout(() => runFileFind(false), 200); } };   // 출력이 늘어나도 찾기 결과 유지
   const append = (s) => { const stick = out.scrollHeight - out.scrollTop - out.clientHeight < 40; t.out = (t.out + s).slice(-400000); term.write(s); if (stick) out.scrollTop = out.scrollHeight; refind(); };
   t.ui = { append, paint, drawWhere };   // 실행 중에 화면을 다시 만들어도(프리셋 변경 등) 출력이 새 화면으로 이어지게, 스트림은 항상 t.ui 를 거친다
-  const run = async () => {
+  const run = async (extra) => {
     if (t.job) return;
     const missing = m.params.find((p) => p.required && (t.vals[p.name] === '' || t.vals[p.name] === undefined));
     if (missing) { toast(`필수: ${missing.name}`); document.getElementById(`rp-${missing.name}`)?.focus(); return; }
@@ -3405,6 +3417,7 @@ function runView(t) {
     if (m.danger && !await uiConfirm(`'${m.name}' 은(는) danger 스크립트입니다. 실행할까요?\n\n${runCmdline(t)}`)) return;
     t.out = ''; term.reset(); refind(); t.viewing = null; go.textContent = '▶ 실행'; t.status = { cls: 'run', text: '시작 중…' }; t.job = { id: null }; setFold(true); paint();
     const params = {}; for (const p of m.params) { const v = t.vals[p.name]; if (v !== '' && v !== undefined) params[p.name] = v; }
+    if (extra && typeof extra === 'object') Object.assign(params, extra);   // ■ 끄기: service.stop 값이 폼 값을 덮는다
     let r; try { r = await api('POST', 'run/exec', {}, { name: m.name, params, preset: t.preset || undefined, ...termSize(out) }); } catch (e) { t.job = null; t.status = { cls: 'fail', text: e.message }; t.ui.paint(); return; }
     t.job = { id: r.id }; t.runId = r.id; t.where = { cwd: r.cwd, git: r.git || null, at: r.startedAt, run: true }; t.ui.drawWhere(); t.status = { cls: 'run', text: '실행 중…' }; t.ui.paint(); runUi.running.add(m.name); drawRun();
     t.ui.append(`$ ${r.cmdline}\n`);
@@ -3413,11 +3426,22 @@ function runView(t) {
     es.addEventListener('end', (e) => {
       es.close(); const d = JSON.parse(e.data); t.job = null; t.es = null;
       t.status = d.code === 0 ? { cls: 'ok', text: `✓ 완료 · ${(d.ms / 1000).toFixed(1)}s` } : { cls: 'fail', text: `✗ ${d.signal ? '중단됨 (' + d.signal + ')' : 'exit ' + d.code} · ${(d.ms / 1000).toFixed(1)}s` };
-      t.ui.paint(); runUi.running.delete(m.name); loadRun();
+      t.ui.paint(); runUi.running.delete(m.name); loadRun(); t.checkSvc?.();
     });
     es.onerror = () => { if (t.job && es.readyState === 2) { t.job = null; t.status = { cls: 'fail', text: '연결이 끊겼습니다' }; t.ui.paint(); } };
   };
-  go.onclick = run;
+  go.onclick = () => run();
+  off.onclick = () => run(m.service.stop);
+  t.checkSvc = async () => {
+    if (!m.service) return;
+    try { t.svc = await api('GET', 'run/service', { name: m.name }); } catch (e) { t.svc = { up: null, error: e.message }; }
+    t.ui?.paint();
+  };
+  if (m.service) {   // 열려 있는 동안 10초마다 다시 확인 (화면이 새로 그려지면 이전 타이머는 정리)
+    clearInterval(t.svcTimer);
+    t.svcTimer = setInterval(() => { if (!document.body.contains(t.dom)) { clearInterval(t.svcTimer); t.svcTimer = null; return; } t.checkSvc(); }, 10000);
+    t.checkSvc();
+  }
   stop.onclick = async () => { if (t.job?.id) { try { await api('POST', 'run/kill', {}, { id: t.job.id }); } catch {} } };
   const clear = el('button', { textContent: '지우기', onclick: () => { t.out = ''; term.reset(); refind(); paint(); } });
   const cp = el('button', { textContent: '출력 복사', onclick: () => copy(term.text(), '출력 복사됨') });
@@ -3429,12 +3453,12 @@ function runView(t) {
     el('div', { className: 'rv-head' },
       el('div', { className: 'rv-title' }, m.name, m.danger ? el('span', { className: 'danger', textContent: 'danger' }) : ''),
       el('div', { className: 'rv-desc', textContent: desc, title: desc }),
-      el('div', { className: 'rv-act' }, go, stop, clear, cp, ask)),
+      el('div', { className: 'rv-act' }, svc, go, off, stop, clear, cp, ask)),
     el('div', { className: 'rv-meta' }, fold, cmd, where, st), form);
   function setFold(v) { t.fold = !!v; top.classList.toggle('fold', t.fold); fold.textContent = (t.fold ? '▸ 옵션' : '▾ 옵션') + (nOpt ? ` (${nOpt})` : ''); }
   setFold(t.fold); drawWhere(); t.refreshWhere();
   const box = el('div', { className: 'rv' }, top, out);
-  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); run(); } });
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); if (off.hidden) run(); } });
   paint(); t.dom = box; return box;
 }
 $('#btn-run-refresh').onclick = loadRun;
