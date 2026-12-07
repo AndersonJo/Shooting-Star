@@ -4088,6 +4088,8 @@ function replaceOne() {
   if (!ta || fb.dom) { setReplace(true); return; }
   if (!re || re === 'bad') return;
   const m = fb.matches[fb.idx]; if (!m) return;
+  const chk = new RegExp(re.source, re.flags.replace('g', '') + 'y'); chk.lastIndex = m.s;   // 그 자리가 지금 내용에서도 정확히 일치할 때만 바꾼다 (찾은 뒤 내용이 바뀌었으면 다시 찾기만)
+  const hit = chk.exec(ta.value); if (!hit || hit.index + hit[0].length !== m.e) { clearTimeout(fb.timer); runFileFind(true); return; }
   const top = ta.scrollTop, rep = replText(ta.value.slice(m.s, m.e), re);
   taReplace(ta, m.s, m.e, rep); ta.setSelectionRange(m.s + rep.length, m.s + rep.length); ta.scrollTop = top;
   clearTimeout(fb.timer); runFileFind(true);   // 바꾼 자리 다음 일치로
