@@ -4,13 +4,13 @@
 //  요청: { seq, key, base, text, breaks, prime }   base: 화면이 지금 보여 주는 결과의 seq (0 = 처음부터 전부)
 //  응답: { seq, key, base, a, b, html[], lines[] }  a·b: 앞·뒤로 그대로인 블록 수 (base=0 이면 a=b=0, html 은 전부)
 //         prime 이면 응답 없이 상태만 기억 (화면이 직접 그린 결과를 기준으로 삼게)
-importScripts('vendor/marked.js');
+importScripts('vendor/marked.js', 'md-fix.js');
 const docs = new Map();   // key → { links, hist: Map(seq → 블록 원문[]) } (최근 문서 몇 개, 문서마다 최근 결과 몇 개)
 const HIST = 8, DOCS = 16;
 self.onmessage = ({ data: q }) => {
   try {
     marked.setOptions({ gfm: true, breaks: q.breaks });
-    const toks = marked.lexer(q.text), links = toks.links || {}, lk = JSON.stringify(links);
+    const toks = mdFixTokens(marked.lexer(mdFixSource(q.text))), links = toks.links || {}, lk = JSON.stringify(links);
     const raws = [], lines = [], tks = []; let line = 0;
     for (const tk of toks) {
       if (tk.type !== 'space') { raws.push(tk.raw); lines.push(line); tks.push(tk); }

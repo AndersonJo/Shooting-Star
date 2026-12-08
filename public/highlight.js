@@ -139,20 +139,40 @@
     ['fn', String.raw`!?\[[^\]\n]*\]\([^)\n]*\)`],
     ['a', String.raw`<[^>\n]+>`],
   ]);
-  function markdown(text) {
-    let fence = false; const out = [];
-    for (const line of text.split('\n')) {
-      if (/^\s*(```|~~~)/.test(line)) { fence = !fence; out.push(span('c', line)); continue; }
-      if (fence) { out.push(span('s', line)); continue; }
-      let m;
-      if (/^#{1,6}\s/.test(line)) out.push(span('h', line));
-      else if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) out.push(span('p', line));
-      else if ((m = /^(\s*>+\s?)(.*)$/.exec(line))) out.push(span('p', m[1]) + lex(m[2], mdInline));
-      else if ((m = /^(\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?)(.*)$/.exec(line))) out.push(span('p', m[1]) + lex(m[2], mdInline));
-      else out.push(lex(line, mdInline));
+  // 마크다운 코드 펜스: 줄마다 역할 0 보통 / 1 여는 줄 / 2 코드 / 3 닫는 줄. 미리보기(md-fix.js + marked)와 같은 규칙:
+  //  · 닫는 줄은 같은 문자(` 또는 ~)로 여는 것 이상 길이, 뒤에 다른 글자 없음 (```js 나 ``` 짧은 줄은 닫지 않는다)
+  //  · ```x``` 처럼 같은 줄에 ` 가 더 있으면 인라인 코드
+  //  · 목록 항목 줄에서 바로 여는 펜스(- ```)는 닫는 줄이 있을 때만 (없으면 그 항목 안에서 끝난다). openOnly 면 닫는 줄이 없어도 연다(입력 중 판단용)
+  const FENCE_OPEN = /^(\s*)((?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*?)\r?$/, FENCE_CLOSE = /^\s*(`{3,}|~{3,})\s*$/;
+  function mdFenceRoles(lines, openOnly = false) {
+    const role = new Uint8Array(lines.length);
+    for (let i = 0; i < lines.length; i++) {
+      const m = FENCE_OPEN.exec(lines[i]); if (!m) continue;
+      const ch = m[3][0], len = m[3].length;
+      if (ch === '`' && m[4].includes('`')) continue;
+      let j = i + 1;
+      for (; j < lines.length; j++) { const c = FENCE_CLOSE.exec(lines[j]); if (c && c[1][0] === ch && c[1].length >= len) break; }
+      if (j >= lines.length && m[2] && !openOnly) continue;
+      role[i] = 1; for (let k = i + 1; k < j; k++) role[k] = 2;
+      if (j < lines.length) role[j] = 3;
+      i = j;
     }
-    return out.join('\n');
+    return role;
   }
+  function mdLine(line, r) {
+    let m;
+    if (r === 2) return span('s', line);
+    if (r === 3) return span('c', line);
+    if (r === 1) { m = FENCE_OPEN.exec(line); return (m[2] ? span('p', m[1] + m[2]) : esc(m[1])) + span('c', line.slice(m[1].length + (m[2] || '').length)); }
+    if (/^#{1,6}\s/.test(line)) return span('h', line);
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) return span('p', line);
+    if ((m = /^(\s*>+\s?)(.*)$/.exec(line))) return span('p', m[1]) + lex(m[2], mdInline);
+    if ((m = /^(\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?)(.*)$/.exec(line))) return span('p', m[1]) + lex(m[2], mdInline);
+    return lex(line, mdInline);
+  }
+  // 줄 a..b 만 색칠 (펜스는 문서 전체로 판단) → 줄별 HTML. 큰 문서에서 화면 근처만 칠할 때 쓴다
+  function mdLines(lines, a = 0, b = lines.length) { const role = mdFenceRoles(lines), out = []; for (let i = a; i < b; i++) out.push(mdLine(lines[i], role[i])); return out; }
+  function markdown(text) { return mdLines(text.split('\n')).join('\n'); }
 
   const LANGS = { java: (t) => lex(t, java), json: (t) => lex(t, json), yaml, python: (t) => lex(t, python), js: (t) => lex(t, js), sh: (t) => lex(t, sh), sql: (t) => lex(t, sql), toml: (t) => lex(t, toml), markdown };
   const EXT = { json: 'json', jsonc: 'json', jsonl: 'json', ndjson: 'json', geojson: 'json', yml: 'yaml', yaml: 'yaml', py: 'python', pyi: 'python', java: 'java',
@@ -163,4 +183,6 @@
   window.langOf = (path) => EXT[(path.match(/\.([^./]+)$/)?.[1] || '').toLowerCase()] || null;
   window.langByName = (name) => { const n = (name || '').toLowerCase(); return LANGS[n] ? n : ALIAS[n] || null; };
   window.highlight = (lang, text) => (LANGS[lang] ? LANGS[lang](text) : esc(text));
+  window.highlightMdLines = mdLines;
+  window.mdFenceRoles = mdFenceRoles;
 })();

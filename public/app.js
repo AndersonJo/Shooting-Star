@@ -903,12 +903,7 @@ function renderContent() {
     const hlRange = (v) => {   // 색칠할 줄 범위 [a, b) 와 줄 시작 위치들
       const starts = [0]; for (let i = v.indexOf('\n'); i >= 0; i = v.indexOf('\n', i + 1)) starts.push(i + 1);
       const n = starts.length, [f, l] = visRange(n), M = HL_MARGIN();
-      let a = Math.max(0, f - M); const b = Math.min(n, l + M);
-      if (lang === 'markdown') { // 코드 블록 중간에서 시작하면 색이 뒤집힌다 → 그 블록의 여는 줄부터
-        let open = -1; const fence = /^\s*(```|~~~)/y;
-        for (let i = 0; i < a; i++) { fence.lastIndex = starts[i]; if (fence.test(v)) open = open < 0 ? i : -1; }
-        if (open >= 0) a = open;
-      }
+      const a = Math.max(0, f - M), b = Math.min(n, l + M);   // 마크다운은 코드 펜스를 문서 전체로 판단하므로(highlightMdLines) 범위 중간에서 시작해도 된다
       return { starts, n, a, b };
     };
     // 색칠 레이어는 줄마다 <div> 로 두고 바뀐 줄만 바꾼다 (줄바꿈 모드든 아니든). 한 덩어리 글자를 통째로 갈아 끼우면
@@ -916,9 +911,10 @@ function renderContent() {
     let hlRows = null;
     const paintRows = (v) => {
       const lines = v.split('\n'); let rows;
-      if (v.length < HL_FULL) { rows = hlSplitLines(highlight(lang, v)); hlWin = null; }
+      const part = (a, b) => (lang === 'markdown' ? highlightMdLines(lines, a, b) : hlSplitLines(highlight(lang, lines.slice(a, b).join('\n'))));
+      if (v.length < HL_FULL) { rows = part(0, lines.length); hlWin = null; }
       else {
-        const { n, a, b } = hlRange(v), mid = hlSplitLines(highlight(lang, lines.slice(a, b).join('\n')));
+        const { n, a, b } = hlRange(v), mid = part(a, b);
         rows = lines.map((l, i) => (i >= a && i < b ? mid[i - a] : highlight(null, l)));
         hlWin = { a, b, n };
       }
@@ -1147,7 +1143,7 @@ function renderMarkdownInto(pv, t, done = () => {}) {
 // 화면에서 직접 전부 그린다 (처음 / 워커 없음). 워커에는 같은 원문을 알려 다음 비교의 기준으로 삼게 한다
 function mdRenderFull(pv, t) {
   const breaks = settings.mdBreaks !== false; marked.setOptions({ gfm: true, breaks });
-  const toks = marked.lexer(t.content), html = [], lines = [], raws = []; let line = 0;
+  const toks = mdFixTokens(marked.lexer(mdFixSource(t.content))), html = [], lines = [], raws = []; let line = 0;   // md-fix.js: 목록 안 코드 블록 등 보정
   for (const tk of toks) {
     if (tk.type !== 'space') { lines.push(line); raws.push(tk.raw); try { html.push(marked.parser(Object.assign([tk], { links: toks.links || {} }))); } catch { html.push(null); } }
     line += tk.raw.split('\n').length - 1;
@@ -1219,7 +1215,7 @@ function mdMorphKids(parent, o, n, ref) {   // o: parent 안의 기존 노드들
 const mdMorphList = (root, o, n, ref) => mdMorphKids(root, o, n, ref);
 function renderMarkdown(t, htmlOverride) { // htmlOverride: 이미 변환/정화된 HTML 조각(스마트 편집의 블록)
   marked.setOptions({ gfm: true, breaks: settings.mdBreaks !== false });   // 문단 안의 줄바꿈을 그대로 줄바꿈으로 (설정에서 끄면 표준 마크다운처럼 한 줄로 이어 붙임)
-  const html = htmlOverride ?? mdSanitize(marked.parse(t.content));
+  const html = htmlOverride ?? mdSanitize(marked.parser(mdLex(t.content)));
   const doc = el('div', { className: 'md' }); doc.innerHTML = html;
   const atts = []; mdPost(doc, t, atts);
   if (atts.length) fillAttSizes(atts);
@@ -5196,7 +5192,19 @@ function listEnter(e, ta) {
   if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.metaKey || e.ctrlKey || e.isComposing || e.keyCode === 229) return false;
   const v = ta.value, s = ta.selectionStart;
   const ls = v.lastIndexOf('\n', s - 1) + 1, nl = v.indexOf('\n', s), le = nl < 0 ? v.length : nl;
-  const line = v.slice(ls, le), m = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(line);
+  const line = v.slice(ls, le);
+  // 코드 블록 안(여는 줄 포함)에서는 목록·인용 기호를 붙이지 않는다 (- ``` { 에서 Enter 가 새 항목 '- ' 을 만들고, 코드 속 '- x' 줄도 목록처럼 이어졌다).
+  // 여는 줄에서는 코드가 들어갈 칸(목록 항목이면 기호 뒤)만큼, 코드 안에서는 지금 줄만큼 들여 쓴다. 닫는 줄에서는 평소 Enter
+  const pre = v.slice(0, le).split('\n'), role = mdFenceRoles(pre, true)[pre.length - 1];
+  if (role) {
+    if (role === 3) return false;
+    e.preventDefault();
+    const fm = role === 1 && /^(\s*)((?:[-*+]|\d+[.)])[ \t]+)?/.exec(line);
+    const ind = fm ? fm[1] + ' '.repeat((fm[2] || '').length) : /^[ \t]*/.exec(line)[0];
+    document.execCommand('insertText', false, '\n' + (s > ls + /^[ \t]*/.exec(line)[0].length || role === 1 ? ind : ''));
+    return true;
+  }
+  const m = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(line);
   const endBlock = () => {   // 기호를 지우고 목록/인용을 끝낸다. 앞 줄이 내용이면 빈 줄을 하나 둔다 — 바로 다음 줄에 쓰면 마크다운에서는 앞 항목에 이어 붙기 때문
     // 빈 문자열 insertText 는 WebKit 에서 줄 전체를 지우며 앞 줄과 합쳐 버린다 → 앞 줄바꿈까지 골라 줄바꿈으로 바꾼다
     if (ls > 0) { ta.setSelectionRange(ls - 1, le); document.execCommand('insertText', false, ls > 1 && v[ls - 2] !== '\n' ? '\n\n' : '\n'); }
@@ -5261,7 +5269,7 @@ function smartEditor(t) {
   pane.append(doc);
   const eol = t.content.includes('\r\n') ? '\r\n' : '\n';
   marked.setOptions({ gfm: true, breaks: settings.mdBreaks !== false });   // 줄바꿈 처리는 토큰을 만들 때 정해진다
-  const lexFrag = (raw) => marked.lexer(raw).map((tok) => ({ type: tok.type, raw: tok.raw, tok }));
+  const lexFrag = (raw) => mdLex(raw, true).map((tok) => ({ type: tok.type, raw: tok.src, tok }));   // raw: 파일의 원래 글자 (보정 전)
   let blocks = lexFrag(t.content.replace(/\r\n/g, '\n')), editIdx = -1, lastIdx = -1;
   doc._blockLines = () => { let line = 1; return blocks.map((b) => { const a = line, n = b.raw.replace(/\s+$/, '').split('\n').length; line += b.raw.split('\n').length - 1; return { a, b: a + n - 1 }; }); };   // 블록 i → 원문 줄 범위 (Git 히스토리용)
   const src = () => blocks.map((b) => b.raw).join('');

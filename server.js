@@ -679,9 +679,14 @@ function parseHeadings(text) { // ATX 제목(# ~ ######)만. 코드 블록·앞�
   const lines = text.split('\n'), out = []; let fence = null, i = 0;
   if (/^---\s*$/.test(lines[0] || '')) { for (i = 1; i < lines.length && !/^(---|\.\.\.)\s*$/.test(lines[i]); i++); i = i < lines.length ? i + 1 : 0; }   // 닫는 --- 가 없으면 앞머리가 아니다
   for (; i < lines.length; i++) {
-    const l = lines[i], f = l.match(/^ {0,3}(`{3,}|~{3,})/);
-    if (f) { if (!fence) fence = f[1]; else if (f[1][0] === fence[0] && f[1].length >= fence.length && !l.trim().slice(f[1].length).trim()) fence = null; continue; }
-    if (fence) continue;
+    const l = lines[i];
+    if (fence) { const c = /^\s*(`{3,}|~{3,})\s*$/.exec(l); if (c && c[1][0] === fence[0] && c[1].length >= fence.length) fence = null; continue; }
+    // 펜스 규칙은 화면(highlight.js mdFenceRoles · md-fix.js)과 같다: 목록 항목 줄에서 여는 펜스(- ```)는 닫는 줄이 있을 때만
+    const f = /^(\s*)((?:[-*+]|\d+[.)])[ \t]+)?(`{3,}|~{3,})(.*?)\r?$/.exec(l);
+    if (f && !(f[3][0] === '`' && f[4].includes('`'))) {
+      const closes = (j) => { const c = /^\s*(`{3,}|~{3,})\s*$/.exec(lines[j]); return c && c[1][0] === f[3][0] && c[1].length >= f[3].length; };
+      if (!f[2] || lines.slice(i + 1).some((_, k) => closes(i + 1 + k))) { fence = f[3]; continue; }
+    }
     const m = l.match(/^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*\r?$/); if (!m) continue;
     const t = m[2].replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/`([^`]*)`/g, '$1').replace(/(\*\*|__|~~)(.+?)\1/g, '$2').replace(/\s+/g, ' ').trim();
     if (t) out.push([i + 1, m[1].length, t.slice(0, 300)]);
