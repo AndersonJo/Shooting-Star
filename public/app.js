@@ -5965,17 +5965,18 @@ document.addEventListener('wheel', (e) => {
 (() => {
   const side = $('#sidebar'); side.style.width = store.get('sideW', 280) + 'px';
   if (store.get('noSide', false)) document.body.classList.add('no-side');
-  // 끄는 동안 오른쪽(편집기·미리보기)은 너비를 그대로 두고 자리만 옮긴다: 너비가 바뀔 때마다 문서 전체(입력창·색칠·줄번호·미리보기)를
-  // 다시 줄바꿈하느라 막대가 버벅였다. 놓을 때 한 번만 새 너비로 맞춘다. 사이드바 너비는 프레임당 한 번만 바꾼다
+  // 끄는 동안에는 아무것도 다시 배치하지 않고 안내선만 움직인다 (transform → 배치·다시 그리기 없음). 놓을 때 한 번만 너비를 바꾼다.
+  // 실시간으로 너비를 바꾸면 사이드바(트리)와 오른쪽(입력창·색칠·줄번호·미리보기)을 매 프레임 다시 배치·그려서, 큰 작업 폴더·문서에서 버벅였다
   $('#resizer').onmousedown = (e) => {
     e.preventDefault();
-    const main = $('main'); main.style.flex = `0 0 ${main.offsetWidth}px`;
-    let x = e.clientX, raf = 0;
-    const apply = () => { raf = 0; side.style.width = Math.max(140, Math.min(x, innerWidth - 200)) + 'px'; };
-    const move = (ev) => { x = ev.clientX; raf ||= requestAnimationFrame(apply); };
+    const L = side.getBoundingClientRect().left, x0 = side.getBoundingClientRect().right, width = (x) => Math.max(140, Math.min(x - L, innerWidth - 200 - L));
+    const cover = el('div', { className: 'rs-cover' }), ghost = el('div', { className: 'rs-ghost' });
+    ghost.style.left = x0 + 'px'; document.body.append(cover, ghost);
+    let x = e.clientX;
+    const move = (ev) => { x = ev.clientX; ghost.style.transform = `translateX(${L + width(x) - x0}px)`; };
     const up = () => {
-      removeEventListener('mousemove', move); removeEventListener('mouseup', up);
-      cancelAnimationFrame(raf); apply(); main.style.flex = ''; store.set('sideW', side.offsetWidth);
+      removeEventListener('mousemove', move); removeEventListener('mouseup', up); cover.remove(); ghost.remove();
+      side.style.width = width(x) + 'px'; store.set('sideW', side.offsetWidth);
     };
     addEventListener('mousemove', move); addEventListener('mouseup', up);
   };
