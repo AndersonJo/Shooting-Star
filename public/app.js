@@ -971,18 +971,19 @@ function renderContent() {
       }
       hlRows = paintLnWrap(pre, rows, hlRows, true);
     };
-    const paint = () => { // 색칠은 프레임당 한 번
+    // 보이는 글자는 이 색칠 레이어다(입력창 글자는 투명). 입력 때는 같은 프레임에 바로 칠한다 — 다음 프레임으로 미루면
+    // 커서는 먼저 움직이고 글자는 한 박자 늦게 따라 나와 느리게 느껴졌다 (바뀐 줄만 고쳐서 몇 ms). 스크롤 등은 프레임당 한 번
+    const paintNow = () => {
       cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(() => {
-        const t0 = performance.now(), v = ta.value, on = lang && v.length < 5e6;
-        ta.classList.toggle('hlon', !!on);
-        if (!on) { pre.innerHTML = ''; hlWin = null; hlRows = null; }
-        else paintRows(v);
-        pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
-        paintLn();
-        perfAdd('편집기 색칠·줄번호', t0);
-      });
+      const t0 = performance.now(), v = ta.value, on = lang && v.length < 5e6;
+      ta.classList.toggle('hlon', !!on);
+      if (!on) { pre.innerHTML = ''; hlWin = null; hlRows = null; }
+      else paintRows(v);
+      pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
+      paintLn();
+      perfAdd('편집기 색칠·줄번호', t0);
     };
+    const paint = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(paintNow); };
     ta.onscroll = () => {
       pre.scrollTop = fm.scrollTop = lnPre.scrollTop = ta.scrollTop; pre.scrollLeft = fm.scrollLeft = ta.scrollLeft;
       if (hlWin) { const [f, l] = visRange(hlWin.n), q = HL_MARGIN() / 4; if ((f < hlWin.a + q && hlWin.a > 0) || (l > hlWin.b - q && hlWin.b < hlWin.n)) paint(); }   // 색칠한 범위 끝에 가까워지면 다시
@@ -990,7 +991,7 @@ function renderContent() {
     ta.oninput = () => {
       const t0 = performance.now();
       t.content = ta.value; if (t._view) t._view.content = t.content;
-      syncDirtyUi(t); validateSoon(); updatePreview(); paint();
+      paintNow(); syncDirtyUi(t); validateSoon(); updatePreview();
       if (fb.open) { clearTimeout(fb.timer); fb.timer = setTimeout(() => runFileFind(false), 120); }
       autosave(t);   // 입력을 멈추면 자동 저장 (설정)
       perfAdd('입력 처리', t0);
@@ -5964,10 +5965,18 @@ document.addEventListener('wheel', (e) => {
 (() => {
   const side = $('#sidebar'); side.style.width = store.get('sideW', 280) + 'px';
   if (store.get('noSide', false)) document.body.classList.add('no-side');
+  // 끄는 동안 오른쪽(편집기·미리보기)은 너비를 그대로 두고 자리만 옮긴다: 너비가 바뀔 때마다 문서 전체(입력창·색칠·줄번호·미리보기)를
+  // 다시 줄바꿈하느라 막대가 버벅였다. 놓을 때 한 번만 새 너비로 맞춘다. 사이드바 너비는 프레임당 한 번만 바꾼다
   $('#resizer').onmousedown = (e) => {
     e.preventDefault();
-    const move = (ev) => { side.style.width = Math.max(140, Math.min(ev.clientX, innerWidth - 200)) + 'px'; };
-    const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); store.set('sideW', side.offsetWidth); };
+    const main = $('main'); main.style.flex = `0 0 ${main.offsetWidth}px`;
+    let x = e.clientX, raf = 0;
+    const apply = () => { raf = 0; side.style.width = Math.max(140, Math.min(x, innerWidth - 200)) + 'px'; };
+    const move = (ev) => { x = ev.clientX; raf ||= requestAnimationFrame(apply); };
+    const up = () => {
+      removeEventListener('mousemove', move); removeEventListener('mouseup', up);
+      cancelAnimationFrame(raf); apply(); main.style.flex = ''; store.set('sideW', side.offsetWidth);
+    };
     addEventListener('mousemove', move); addEventListener('mouseup', up);
   };
 })();
