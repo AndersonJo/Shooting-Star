@@ -184,5 +184,6 @@
   window.langByName = (name) => { const n = (name || '').toLowerCase(); return LANGS[n] ? n : ALIAS[n] || null; };
   window.highlight = (lang, text) => (LANGS[lang] ? LANGS[lang](text) : esc(text));
   window.highlightMdLines = mdLines;
+  window.highlightMdLine = mdLine;
   window.mdFenceRoles = mdFenceRoles;
 })();

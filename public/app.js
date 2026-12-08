@@ -450,21 +450,13 @@ async function openFile(p, mode, at) {
   persistTabs(); renderAll();
   if (at) requestAnimationFrame(() => revealAt(at));
 }
+// 지금 화면의 편집기 (cm-editor.js 의 textarea 모양 어댑터)
+const edTa = () => $('.cm-editor.editor')?.cmTa || $('textarea.editor');   // SQL 화면은 아직 textarea
+const paneTa = (pane) => pane.querySelector('.cm-editor')?.cmTa || null;
 function revealAt({ line, col = 0, len = 0 }) { // 해당 줄/열을 선택하고 화면 가운데쯤으로 스크롤
-  const ta = $('textarea.editor'); if (!ta) return;
-  const lines = ta.value.split('\n'); let off = 0;
-  for (let i = 0; i < line - 1 && i < lines.length; i++) off += lines[i].length + 1;
-  ta.focus(); ta.setSelectionRange(off + col, off + col + len);
-  taScrollTo(ta, lines, line, col);
-}
-function taScrollTo(ta, lines, line, col) { // 해당 줄/열이 화면 가운데쯤 오도록 스크롤 (선택/포커스는 건드리지 않는다)
-  ta.scrollTop = Math.max(0, (line - 1) * parseFloat(getComputedStyle(ta).lineHeight) - ta.clientHeight / 3);
-  if (!ta.classList.contains('wrap')) { // 줄바꿈이 없으면 일치 위치가 보이도록 가로 스크롤도 맞춘다 (글자 폭은 실제로 측정)
-    const m = el('span', { textContent: (lines[line - 1] || '').slice(0, col) });
-    m.style.cssText = 'position:absolute;visibility:hidden;white-space:pre;font:' + getComputedStyle(ta).font;
-    document.body.append(m); const x = m.getBoundingClientRect().width; m.remove();
-    ta.scrollLeft = x > ta.clientWidth - 120 ? x - ta.clientWidth / 3 : 0;
-  }
+  const ta = edTa(); if (!ta?.cm) return;
+  const d = ta.view.state.doc, l = d.line(Math.max(1, Math.min(line, d.lines))), a = Math.min(l.to, l.from + col);
+  ta.focus(); ta.setSelectionRange(a, a + len); ta.scrollToPos(a);
 }
 // 한 탭의 저장은 차례로: 앞 저장이 끝나기 전에 또 보내면 같은(옛) mtime 이 가서 서버가 409 → '외부에서도 수정됨' 으로 잘못 표시되고 자동 저장이 멈춘다
 async function save(t = cur(), silent = false, auto = false) {
@@ -588,13 +580,13 @@ async function syncTab(t) {
     if (f.mtime === t.mtime) { if (t.conflict && !dirty(t)) t.conflict = false; return renderTabs(); }
     if (f.content === t.content) { Object.assign(t, { orig: f.content, mtime: f.mtime, conflict: false }); return renderChrome(); }   // 내용은 같고 시간만 바뀜
     if (!dirty(t)) {
-      const active = t.path === state.active, ta = active ? $('textarea.editor') : null, pv = active ? $('#preview') : null;
-      const keep = ta && { top: ta.scrollTop, left: ta.scrollLeft, a: ta.selectionStart, b: ta.selectionEnd, focus: document.activeElement === ta };
+      const active = t.path === state.active, ta = active ? edTa() : null, pv = active ? $('#preview') : null;
+      const keep = ta && { top: ta.scrollTop, left: ta.scrollLeft, a: ta.selectionStart, b: ta.selectionEnd, focus: !!ta.hasFocus };
       if (pv) pendingPvScroll = pv.scrollTop;
       Object.assign(t, { content: f.content, orig: f.content, mtime: f.mtime, conflict: false });
       if (active) {
         renderAll();
-        const n = $('textarea.editor');
+        const n = edTa();
         if (n && keep) { n.scrollTop = keep.top; n.scrollLeft = keep.left; try { n.setSelectionRange(keep.a, keep.b); } catch {} if (keep.focus) n.focus({ preventScroll: true }); }   // 치던 중이었으면 계속 칠 수 있게
       } else renderChrome();
       toast(`외부 변경 반영됨: ${isMemo(t.path) ? '메모' : t.path.split('/').pop()}`);
@@ -660,7 +652,7 @@ document.addEventListener('keydown', (e) => {
 }, true);
 function perfReport() {
   const q = (arr, p) => { if (!arr.length) return 0; const s = [...arr].sort((a, b) => a - b); return Math.round(s[Math.min(s.length - 1, Math.floor(s.length * p))]); };
-  const tot = perf.keys.map((k) => k.total), wait = perf.keys.map((k) => k.wait), t = cur(), ta = $('textarea.editor');
+  const tot = perf.keys.map((k) => k.total), wait = perf.keys.map((k) => k.wait), t = cur(), ta = edTa();
   const lines = [
     `shooting-star 입력 지연 측정 — 키 ${perf.keys.length}개 (한글 조합 중 ${perf.keys.filter((k) => k.ime).length})`,
     `환경: ${navigator.userAgent.replace(/^Mozilla\/5\.0 /, '')} · 코어 ${navigator.hardwareConcurrency || '?'} · 워커 ${mdWorker ? '사용' : mdWorker === false ? '실패' : '아직'} · md-fix ${typeof mdFixSource === 'function' ? 'O' : 'X'}`,
@@ -826,7 +818,7 @@ function renderToolbar() {
 
 // textarea 내용을 undo 가능하게 교체
 function replaceEditor(text) {
-  const ta = $('textarea.editor'); const t = cur();
+  const ta = edTa(); const t = cur();
   if (ta) {
     ta.focus(); ta.select();
     if (!document.execCommand('insertText', false, text)) { ta.value = text; ta.dispatchEvent(new Event('input')); }
@@ -881,12 +873,12 @@ function validate() {
 function viewKey(t) { return `${t.kind}|${t.mode}|${state.wrap ? 1 : 0}`; }
 function viewSave(box) {   // 화면에서 떼기 전에 스크롤·선택 위치를 기억
   const v = box._owner?._view; if (!v || box.firstChild !== v.panes[0]) return;
-  const ta = v.panes[0].querySelector('textarea.editor'), pv = v.panes.find((x) => x.id === 'preview');
-  v.pos = { ta: ta && { top: ta.scrollTop, left: ta.scrollLeft, a: ta.selectionStart, b: ta.selectionEnd, focus: document.activeElement === ta }, pv: pv?.scrollTop };
+  const ta = paneTa(v.panes[0]), pv = v.panes.find((x) => x.id === 'preview');
+  v.pos = { ta: ta && { top: ta.scrollTop, left: ta.scrollLeft, a: ta.selectionStart, b: ta.selectionEnd, focus: !!ta.hasFocus }, pv: pv?.scrollTop };
 }
 function viewRestore(v) {
   const p = v.pos; if (!p) return;
-  const ta = v.panes[0].querySelector('textarea.editor'), pv = v.panes.find((x) => x.id === 'preview');
+  const ta = paneTa(v.panes[0]), pv = v.panes.find((x) => x.id === 'preview');
   if (ta && p.ta) { ta.scrollTop = p.ta.top; ta.scrollLeft = p.ta.left; try { ta.setSelectionRange(p.ta.a, p.ta.b); } catch {} if (p.ta.focus) ta.focus({ preventScroll: true }); }
   if (pv && p.pv != null) pv.scrollTop = p.pv;
 }
@@ -916,7 +908,7 @@ function renderContent() {
   if (v0 && t.mode !== 'smart' && v0.key === viewKey(t) && v0.content === t.content) {   // 그대로 다시 붙인다
     if (box.firstChild !== v0.panes[0] || box.childNodes.length !== v0.panes.length) {   // 이미 붙어 있으면 건드리지 않는다
       box.replaceChildren(...v0.panes); viewRestore(v0);
-      $('textarea.editor')?.dispatchEvent(new Event('scroll'));   // 줄번호·강조 레이어 스크롤 맞추기
+      edTa()?.dispatchEvent(new Event('scroll'));   // 줄번호·강조 레이어 스크롤 맞추기
     }
     validate();
     if (fb.open) { placeFindBar(); runFileFind(true); }
@@ -925,91 +917,32 @@ function renderContent() {
   t._view = null;
   const panes = [];
   const editor = () => {
+    // CodeMirror 편집기 (cm-editor.js): 보이는 줄만 그린다. 같은 탭의 이전 편집기가 있으면 실행 취소 기록·선택을 이어받는다
     const lang = langOf(t.path);
-    const wrapCls = state.wrap ? ' wrap' : '';
-    const ta = el('textarea', { className: 'editor' + wrapCls, value: t.content, spellcheck: false });
-    const pre = el('pre', { className: 'hl' + wrapCls, ariaHidden: 'true' });
-    const fm = el('pre', { className: 'fm' + wrapCls, ariaHidden: 'true' });   // 문서 안 찾기 표시 레이어
-    // 줄 번호: 왼쪽 띠만 보이게 잘라 낸 레이어. 줄바꿈 모드에서는 입력창과 같은 폭·글꼴로 본문을 투명하게 깔아
-    // 한 줄이 여러 줄로 접혀도 번호가 그 줄의 첫 행에 맞는다. 줄바꿈이 없으면 번호만 (줄 수가 바뀔 때만 다시 그림)
-    const lnPre = el('pre'), ln = el('div', { className: 'ln', ariaHidden: 'true' }, lnPre);
-    let lnN = -1, lnText = null, lnLines = null;
-    const paintLn = () => {
-      const v = ta.value; let n = 1; for (let i = v.indexOf('\n'); i >= 0; i = v.indexOf('\n', i + 1)) n++;
-      ln.parentElement?.style.setProperty('--gd', Math.max(2, String(n).length));
-      const full = state.wrap && v.length < 300000;
-      lnPre.className = full ? 'wrap' : 'plain';
-      if (full) { if (v !== lnText) { lnText = v; lnN = -1; lnLines = paintLnWrap(lnPre, v.split('\n'), lnLines); } }
-      else if (n !== lnN) { lnN = n; lnText = null; lnLines = null; lnPre.textContent = Array.from({ length: n }, (_, i) => i + 1).join('\n'); }
-      lnPre.scrollTop = ta.scrollTop;
+    const upd = () => {   // 줄·칸 위치
+      const st = ta.view.state, p = st.selection.main.head, l = st.doc.lineAt(p);
+      $('#st-pos').textContent = `Ln ${l.number}, Col ${p - l.from + 1}`;
     };
-    let raf = 0, hlWin = null;   // hlWin: 큰 문서에서 색칠한 줄 범위 { a, b, n }
-    // 큰 문서는 화면 근처 줄만 색칠하고 나머지는 글자 그대로 둔다 (글자는 같아서 줄바꿈·위치는 그대로 맞는다)
-    const HL_FULL = 60000, HL_MARGIN = () => (state.wrap ? 400 : 200);
-    const visRange = (n) => {
-      const lh = parseFloat(getComputedStyle(ta).lineHeight) || 18, rows = Math.ceil(ta.clientHeight / lh);
-      const first = state.wrap ? Math.floor((ta.scrollTop / Math.max(1, ta.scrollHeight)) * n) : Math.floor(ta.scrollTop / lh);
-      return [first, first + rows];
-    };
-    const hlRange = (v) => {   // 색칠할 줄 범위 [a, b) 와 줄 시작 위치들
-      const starts = [0]; for (let i = v.indexOf('\n'); i >= 0; i = v.indexOf('\n', i + 1)) starts.push(i + 1);
-      const n = starts.length, [f, l] = visRange(n), M = HL_MARGIN();
-      const a = Math.max(0, f - M), b = Math.min(n, l + M);   // 마크다운은 코드 펜스를 문서 전체로 판단하므로(highlightMdLines) 범위 중간에서 시작해도 된다
-      return { starts, n, a, b };
-    };
-    // 색칠 레이어는 줄마다 <div> 로 두고 바뀐 줄만 바꾼다 (줄바꿈 모드든 아니든). 한 덩어리 글자를 통째로 갈아 끼우면
-    // 문서 전체를 다시 배치해 큰 문서(긴 링크가 많은 줄)에서 키 하나에 60~100ms 넘게 걸렸다 (줄 번호 레이어와 같은 방식)
-    let hlRows = null;
-    const paintRows = (v) => {
-      const lines = v.split('\n'); let rows;
-      const part = (a, b) => (lang === 'markdown' ? highlightMdLines(lines, a, b) : hlSplitLines(highlight(lang, lines.slice(a, b).join('\n'))));
-      if (v.length < HL_FULL) { rows = part(0, lines.length); hlWin = null; }
-      else {
-        const { n, a, b } = hlRange(v), mid = part(a, b);
-        rows = lines.map((l, i) => (i >= a && i < b ? mid[i - a] : highlight(null, l)));
-        hlWin = { a, b, n };
-      }
-      hlRows = paintLnWrap(pre, rows, hlRows, true);
-    };
-    // 보이는 글자는 이 색칠 레이어다(입력창 글자는 투명). 입력 때는 같은 프레임에 바로 칠한다 — 다음 프레임으로 미루면
-    // 커서는 먼저 움직이고 글자는 한 박자 늦게 따라 나와 느리게 느껴졌다 (바뀐 줄만 고쳐서 몇 ms). 스크롤 등은 프레임당 한 번
-    const paintNow = () => {
-      cancelAnimationFrame(raf);
-      const t0 = performance.now(), v = ta.value, on = lang && v.length < 5e6;
-      ta.classList.toggle('hlon', !!on);
-      if (!on) { pre.innerHTML = ''; hlWin = null; hlRows = null; }
-      else paintRows(v);
-      pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
-      paintLn();
-      perfAdd('편집기 색칠·줄번호', t0);
-    };
-    const paint = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(paintNow); };
-    ta.onscroll = () => {
-      pre.scrollTop = fm.scrollTop = lnPre.scrollTop = ta.scrollTop; pre.scrollLeft = fm.scrollLeft = ta.scrollLeft;
-      if (hlWin) { const [f, l] = visRange(hlWin.n), q = HL_MARGIN() / 4; if ((f < hlWin.a + q && hlWin.a > 0) || (l > hlWin.b - q && hlWin.b < hlWin.n)) paint(); }   // 색칠한 범위 끝에 가까워지면 다시
-    };
-    ta.oninput = () => {
-      const t0 = performance.now();
-      t.content = ta.value; if (t._view) t._view.content = t.content;
-      paintNow(); syncDirtyUi(t); validateSoon(); updatePreview();
-      if (fb.open) { clearTimeout(fb.timer); fb.timer = setTimeout(() => runFileFind(false), 120); }
-      autosave(t);   // 입력을 멈추면 자동 저장 (설정)
-      perfAdd('입력 처리', t0);
-    };
-    paint(); keepLeftOnMultiSel(ta);
-    ta.onkeydown = (e) => {
+    const ta = cmEditor({
+      doc: t.content, lang: t.content.length < 5e6 ? lang : null, wrap: state.wrap, prev: t._cm,
+      onChange: () => {
+        const t0 = performance.now();
+        t.content = ta.value; if (t._view) t._view.content = t.content;
+        syncDirtyUi(t); validateSoon(); updatePreview();
+        if (fb.open) { clearTimeout(fb.timer); fb.timer = setTimeout(() => runFileFind(false), 120); }
+        autosave(t);   // 입력을 멈추면 자동 저장 (설정)
+        perfAdd('입력 처리', t0);
+      },
+      onSelect: () => { if (ta.hasFocus) upd(); },
+    });
+    t._cm = ta;
+    ta.addEventListener('keydown', (e) => {
       if (t.kind === 'md' && listEnter(e, ta)) return;
       if (indentKey(e, ta, t.kind === 'md')) return;
-      if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey) {
-        e.preventDefault(); document.execCommand('insertText', false, '  ');
-      } else if (e.key === 'Escape' && fb.open) { e.preventDefault(); closeFileFind(); }
-    };
-    const upd = () => {   // 줄·칸 위치: 문서를 잘라 나누지 않고 줄바꿈만 센다
-      const v = ta.value, p = ta.selectionStart; let n = 1, ls = 0;
-      for (let i = v.indexOf('\n'); i >= 0 && i < p; i = v.indexOf('\n', i + 1)) { n++; ls = i + 1; }
-      $('#st-pos').textContent = `Ln ${n}, Col ${p - ls + 1}`;
-    };
-    ta.onkeyup = ta.onclick = upd;
+      if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); ta.insert('  '); }
+      else if (e.key === 'Escape' && fb.open) { e.preventDefault(); closeFileFind(); }
+    });
+    ta.view.contentDOM.addEventListener('focus', upd);
     if (t.kind === 'md') { // 이미지·파일 붙여넣기 / 끌어놓기 → 첨부
       ta.addEventListener('paste', (e) => {
         if (pasteLink(e, ta)) return;
@@ -1022,7 +955,7 @@ function renderContent() {
         e.preventDefault(); attachFiles(all);
       });
     }
-    return el('div', { className: 'pane' }, el('div', { className: 'ed lnon' }, fm, pre, ta, ln));
+    return el('div', { className: 'pane' }, el('div', { className: 'ed' }, ta.view.dom));
   };
   if (t.mode === 'edit') panes.push(editor());
   else if (t.mode === 'smart' && t.kind === 'md') panes.push(smartEditor(t));
@@ -1030,7 +963,7 @@ function renderContent() {
   else panes.push(el('div', { className: 'pane', id: 'preview' }));
   box.replaceChildren(...panes);
   if (t.mode !== 'smart') t._view = { key: viewKey(t), content: t.content, panes };
-  const ed = $('textarea.editor'); if (ed) { ed.parentElement.style.overflow = 'hidden'; }
+  const ed = edTa(); if (ed) { ed.parentElement.style.overflow = 'hidden'; ed.view.requestMeasure(); }
   if (t.mode === 'split' && t.kind === 'md' && ed) splitSync(ed, $('#preview'));
   updatePreview();
   validate();
@@ -1044,42 +977,13 @@ function syncDirtyUi(t) {
   t._uiKey = key;   // renderTabs 가 모든 탭의 _uiKey 를 지우므로 그린 뒤에 기억한다 (먼저 기억하면 키마다 탭·툴바를 통째로 다시 만들었다)
   $('#tree')?.querySelector(`.row[data-path="${CSS.escape(t.path)}"]`)?.classList.toggle('dirty', d);
 }
-// 줄바꿈 모드 줄 번호·색칠 레이어: 앞뒤로 같은 줄은 그대로 두고 바뀐 줄의 <div> 만 바꾼다 (키 입력마다 문서 전체 innerHTML 을 만들지 않게)
-// html=true 이면 lines 는 줄별 HTML (색칠 결과)
-function paintLnWrap(pre, lines, prev, html = false) {
-  const line = (l) => { const d = document.createElement('div'); if (html) { d.innerHTML = l; if (!d.textContent) d.append(' '); } else d.textContent = l || ' '; return d; };   // 빈 줄도 한 줄 높이 (여러 줄 span 안의 빈 줄은 '<span></span>' 만 남는다)
-  if (!prev || pre.childElementCount !== prev.length) { pre.replaceChildren(...lines.map(line)); return lines; }
-  let a = 0; const m = Math.min(lines.length, prev.length);
-  while (a < m && lines[a] === prev[a]) a++;
-  let b = 0; while (b < m - a && lines[lines.length - 1 - b] === prev[prev.length - 1 - b]) b++;
-  // 가운데: 줄이 늘었으면 a 에 끼우고 줄었으면 a 에서 빼고, 나머지는 줄끼리 비교해 다른 줄만 바꾼다
-  // (Enter 한 번에 색칠 범위 끝도 한 줄 밀리는데, 그 사이를 통째로 다시 만들면 수백 줄을 다시 배치했다)
-  const kids = pre.children, d = lines.length - prev.length, oldEnd = prev.length - b;
-  if (d > 0) { const frag = document.createDocumentFragment(); for (let i = a; i < a + d; i++) frag.append(line(lines[i])); pre.insertBefore(frag, kids[a] || null); }
-  else for (let i = 0; i < -d; i++) kids[a].remove();
-  for (let i = a + Math.max(0, d), o = a + Math.max(0, -d); o < oldEnd; i++, o++) if (lines[i] !== prev[o]) kids[i].replaceWith(line(lines[i]));
-  return lines;
-}
-// 색칠 HTML(<span class="tk-…"> 만 씀)을 줄별 HTML 로 나눈다: 여러 줄에 걸친 span 은 줄 끝에서 닫고 다음 줄에서 다시 연다
-function hlSplitLines(html) {
-  const out = [], stack = [], re = /<span [^>]*>|<\/span>|\n/g; let cur = '', p = 0, m;
-  while ((m = re.exec(html))) {
-    cur += html.slice(p, m.index); p = re.lastIndex;
-    if (m[0] === '\n') { out.push(cur + '</span>'.repeat(stack.length)); cur = stack.join(''); }
-    else if (m[0] === '</span>') { stack.pop(); cur += m[0]; }
-    else { stack.push(m[0]); cur += m[0]; }
-  }
-  out.push(cur + html.slice(p)); return out;
-}
 let validateT;
 const validateSoon = () => { clearTimeout(validateT); validateT = setTimeout(validate, 150); };   // JSON/YAML 검사·크기 계산은 입력이 잠깐 멈추면
 
 // ───────── 마크다운 분할 보기: 스크롤 동기화 + 편집 중인 곳 따라가기 ─────────
 function splitSync(ta, pv) {
   if (!pv) return;
-  const nLines = () => ta.value.split('\n').length + 1;
-  const lh = () => { const v = parseFloat(getComputedStyle(ta).lineHeight); return !state.wrap && v > 0 ? v : 0; };
-  const padTop = () => parseFloat(getComputedStyle(ta).paddingTop) || 0;
+  const nLines = () => ta.view.state.doc.lines + 1;
   const maxScroll = (n) => Math.max(1, n.scrollHeight - n.clientHeight);
   const yOf = (a) => a.e.getBoundingClientRect().top - pv.getBoundingClientRect().top + pv.scrollTop;
   const lineToY = (L) => {   // 원문 줄(소수 가능) → 미리보기 y
@@ -1094,7 +998,7 @@ function splitSync(ta, pv) {
     const l0 = an[i].line, l1 = i + 1 < an.length ? an[i + 1].line : nLines(), y0 = ys[i], y1 = i + 1 < an.length ? ys[i + 1] : pv.scrollHeight;
     return l0 + Math.min(1, Math.max(0, (y - y0) / Math.max(1, y1 - y0))) * (l1 - l0);
   };
-  const taLine = () => { const h = lh(); return h ? Math.max(0, (ta.scrollTop - padTop()) / h) : (ta.scrollTop / maxScroll(ta)) * nLines(); };
+  const taLine = () => ta.topLine();   // 편집기 맨 위 줄 (줄바꿈으로 접힌 줄 높이까지 반영)
   const mute = new Map();   // 프로그램이 스크롤을 바꾼 직후, 그쪽에서 생기는 scroll 이벤트는 무시 (되먹임 방지)
   const put = (node, v) => { v = Math.max(0, v); if (Math.abs(node.scrollTop - v) < 1) return; mute.set(node, performance.now() + 90); node.scrollTop = v; };
   const muted = (node) => performance.now() < (mute.get(node) || 0);
@@ -1105,14 +1009,14 @@ function splitSync(ta, pv) {
   });
   pv.addEventListener('scroll', () => {
     if (muted(pv)) return;
-    const L = pv.scrollTop >= maxScroll(pv) - 1 ? null : yToLine(pv.scrollTop), h = lh();
+    const L = pv.scrollTop >= maxScroll(pv) - 1 ? null : yToLine(pv.scrollTop);
     if (L == null) return put(ta, (pv.scrollTop / maxScroll(pv)) * maxScroll(ta));
-    put(ta, h ? L * h + padTop() : (L / nLines()) * maxScroll(ta));
+    put(ta, ta.lineTop(L));
   });
   // 커서가 있는 줄이 미리보기에서 안 보이면 그 위치로 스크롤
   const follow = () => {
-    if (document.activeElement !== ta) return;
-    const L = ta.value.slice(0, ta.selectionStart).split('\n').length - 1, y = lineToY(L); if (y == null) return;
+    if (!ta.hasFocus) return;
+    const L = ta.lineOf(ta.selectionStart) - 1, y = lineToY(L); if (y == null) return;
     const m = 40; if (y < pv.scrollTop + m || y > pv.scrollTop + pv.clientHeight - m) put(pv, y - pv.clientHeight / 3);
   };
   pv._sync = { follow };
@@ -1947,7 +1851,7 @@ function linkSel(ta) {
   else ta.setSelectionRange(a + text.length + 3, a + text.length + 3 + url.length);          // 'url' 을 바로 덮어쓰게 선택
 }
 document.addEventListener('keydown', (e) => {
-  const ta = e.target; if (ta?.tagName !== 'TEXTAREA' || !(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
+  const ta = taOf(e.target); if (!ta || !(e.metaKey || e.ctrlKey) || e.altKey || e.isComposing) return;
   if (!(ta.classList.contains('sb-ta') || (ta.classList.contains('editor') && cur()?.kind === 'md'))) return;
   const k = e.key.toLowerCase(); let fn = null;
   if (!e.shiftKey && k === 'b') fn = () => wrapSel(ta, '**');
@@ -2015,7 +1919,7 @@ function toggleComment(ta, [open, close = '']) {
   ta.setSelectionRange(c, c);
 }
 document.addEventListener('keydown', (e) => {
-  const ta = e.target; if (ta?.tagName !== 'TEXTAREA' || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.isComposing || e.code !== 'Slash') return;
+  const ta = taOf(e.target); if (!ta || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.isComposing || e.code !== 'Slash') return;
   if (!ta.classList.contains('editor') && !ta.classList.contains('sb-ta')) return;
   const t = cur(); if (!t) return;
   const c = t.kind === 'sql' ? ['--'] : ta.classList.contains('sb-ta') ? CMT.md : cmtOf(t.scriptPath || t.path);
@@ -2460,7 +2364,7 @@ function openFind() {
   closePalette(); closePicker();
   buildFind();
   ff.dir = dirOfSel(); setFindScope(store.get('ffScope', store.get('ffInDir', false) ? '@dir' : ''), false);
-  const ta = $('textarea.editor'); let sel = '';
+  const ta = edTa(); let sel = '';
   if (ta && ta.selectionEnd > ta.selectionStart) sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
   else sel = String(getSelection());
   const q = $('#ff-q');
@@ -2917,7 +2821,7 @@ function blameRange(box, e) {
 $('#content').addEventListener('contextmenu', (e) => {
   const t = cur(); if (!t || !TEXT_KINDS.includes(t.kind)) return;   // 이미지·diff·히스토리·갤러리·실행·SQL 은 각자 처리
   const g = (range) => (gitable(t) ? [['-'], ['Git', null, '', gitMenu({ path: t.path, isDir: false, range })]] : []);
-  const ta = e.target.closest('textarea');
+  const ta = taOf(e.target);
   if (ta) {
     e.preventDefault();
     const has = ta.selectionEnd > ta.selectionStart, r = ta.classList.contains('sb-ta') ? smartRange(ta.closest('.smart-doc'), e.target) : taRange(ta);
@@ -3236,7 +3140,7 @@ function toggleBlame(p) {
   const go = () => {
     const t = tabOf(p); if (!t || !TEXT_KINDS.includes(t.kind)) return;
     if (t.blame) { t.blame = null; renderToolbar(); renderContent(); return; }
-    const ta = $('textarea.editor');
+    const ta = edTa();
     t.blame = { data: null, src: null, err: '', line: ta ? ta.value.slice(0, ta.selectionStart).split('\n').length : 1 };
     renderToolbar(); renderContent();
   };
@@ -4194,7 +4098,7 @@ document.querySelectorAll('#activity .act').forEach((b) => {
 });
 
 // ───────── 문서 안에서 찾기 (⌘/Ctrl+F) ─────────
-// 편집기: 원문에서 찾아 입력창 뒤의 표시 레이어(pre.fm)에 모든 일치를 칠한다. 보기 모드(마크다운/CSV/트리): 화면 텍스트에서 직접 찾아 <mark> 로 감싼다.
+// 편집기: 원문에서 찾아 편집기 안에 모든 일치를 칠한다. 보기 모드(마크다운/CSV/트리): 화면 텍스트에서 직접 찾아 <mark> 로 감싼다.
 const fb = { open: false, q: '', matches: [], idx: -1, dom: false, built: false, timer: 0, repl: false, rAt: 0, opts: store.get('fbopts', { case: false, word: false, regex: false }) };
 const FIND_ROOTS = '#preview, .smart-doc, .dvbox, .hv-detail, .blv, .rv-out';   // 보기 모드에서 화면 텍스트를 찾는 영역 (diff 포함)
 const escHtml = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -4244,10 +4148,10 @@ function buildFileFind() {
 const placeFindBar = () => { $('#fbar').style.top = ($('#content').offsetTop + 8) + 'px'; };
 // 바꾸기는 원문(편집기)에서만: 보기 모드면 편집 모드로 바꾼다. 편집할 수 없는 화면이면 false
 function ensureEditor() {
-  if ($('textarea.editor')) return true;
+  if (edTa()) return true;
   const t = cur(), ms = t && !t.blame && MODES[t.kind]?.map((m) => m[0]);
   if (!ms?.includes('edit')) return false;
-  t.mode = 'edit'; persistTabs(); renderToolbar(); renderContent(); return !!$('textarea.editor');
+  t.mode = 'edit'; persistTabs(); renderToolbar(); renderContent(); return !!edTa();
 }
 const canReplace = () => { const t = cur(); return !!t && !t.blame && !!MODES[t.kind]?.some((m) => m[0] === 'edit'); };
 function setReplace(on) {
@@ -4260,7 +4164,7 @@ function openFileFind(repl = false) {
   if (!cur() || cur().kind === 'image' || cur().kind === 'file') return;
   buildFileFind();
   if (repl && !ensureEditor()) { toast('이 화면에서는 바꾸기를 쓸 수 없습니다'); repl = false; }
-  const ta = $('textarea.editor'); let sel = '';
+  const ta = edTa(); let sel = '';
   if (ta && ta.selectionEnd > ta.selectionStart) sel = ta.value.slice(ta.selectionStart, ta.selectionEnd); else sel = String(getSelection());
   const q = $('#fb-q');
   if (sel && !sel.includes('\n') && sel.length < 200) q.value = sel; else if (!q.value) q.value = store.get('fbq', '');
@@ -4281,7 +4185,7 @@ function taReplace(ta, s, e, text) { // 실행취소(⌘Z)가 되도록 execComm
   if (!ok) { ta.setRangeText(text, s, e, 'end'); ta.dispatchEvent(new Event('input', { bubbles: true })); }
 }
 function replaceOne() {
-  const ta = $('textarea.editor'), re = fbRegex();
+  const ta = edTa(), re = fbRegex();
   if (!ta || fb.dom) { setReplace(true); return; }
   if (!re || re === 'bad') return;
   const m = fb.matches[fb.idx]; if (!m) return;
@@ -4309,7 +4213,7 @@ function expandRepl(r, m) {
   });
 }
 function replaceAll() {
-  const ta = $('textarea.editor'), re = fbRegex();
+  const ta = edTa(), re = fbRegex();
   if (!ta || fb.dom) { setReplace(true); return; }
   if (!re || re === 'bad') return;
   const p = replPct(); if (p === null) { toast('비율은 1~100 사이로 입력하세요'); return; }
@@ -4331,12 +4235,12 @@ function replaceAll() {
 }
 function closeFileFind() {
   if (!fb.open) return;
-  const m = fb.matches[fb.idx], ta = $('textarea.editor'), wasDom = fb.dom;
+  const m = fb.matches[fb.idx], ta = edTa(), wasDom = fb.dom;
   fb.open = false; fb.repl = false; $('#fbar').hidden = true; clearFindMarks(); fb.matches = []; fb.idx = -1; drawFindMarks();
   if (ta) { ta.focus(); if (m && !wasDom) ta.setSelectionRange(m.s, m.e); }   // 닫으면 현재 일치를 선택한 채 편집기로 돌아간다
 }
 function clearFindMarks() {
-  const fm = $('pre.fm'); if (fm) fm.textContent = '';
+  edTa()?.setFind?.([], -1);
   document.querySelectorAll(FIND_ROOTS.replace(/,|$/g, ' mark.fmd$&')).forEach((m) => m.replaceWith(m.textContent));
   $(FIND_ROOTS)?.normalize();
 }
@@ -4363,7 +4267,7 @@ function markDom(root, re0, limit = 5000) {
 function runFileFind(fresh) { // fresh=false: 내용이 바뀌어 표시만 다시 (입력 중엔 일치 위치로 스크롤하지 않는다)
   if (!fb.open) return;
   store.set('fbq', fb.q);
-  const ta = $('textarea.editor'), pv = $(FIND_ROOTS), re = fbRegex();
+  const ta = edTa(), pv = $(FIND_ROOTS), re = fbRegex();
   clearFindMarks(); fb.matches = [];
   if (!re || re === 'bad') { fb.idx = -1; return drawFindCount(re); }
   if (ta) { // 편집기(편집/분할): 원문 기준
@@ -4393,20 +4297,19 @@ function gotoFind(i, scroll = true) {
     m.classList.add('cur'); if (scroll) m.scrollIntoView({ block: 'center', inline: 'nearest' });
   } else {
     renderFM(); if (!scroll) return;
-    const ta = $('textarea.editor'), lines = ta.value.slice(0, m.s).split('\n');
-    taScrollTo(ta, ta.value.split('\n'), lines.length, lines.at(-1).length);
+    const ta = edTa();
+    if (ta.cm) ta.scrollToPos(m.s);
+    else { const L = ta.value.slice(0, m.s).split('\n').length; ta.scrollTop = Math.max(0, (L - 1) * parseFloat(getComputedStyle(ta).lineHeight) - ta.clientHeight / 3); }
   }
 }
 // 스크롤바 위에 일치 위치를 색 줄로 표시 (PyCharm 처럼). 클릭하면 그 일치로 이동
 function drawFindMarks() {
   let ov = $('#fmarks');
-  const ta = $('textarea.editor'), n = fb.matches.length;
+  const ta = edTa(), n = fb.matches.length;
   let box = null, ys = [];
   if (fb.open && n) {
-    if (!fb.dom && ta) { // 편집기: 표시 레이어(pre.fm)의 mark 위치 = 줄바꿈까지 반영한 실제 위치
-      const fm = $('pre.fm'); box = ta;
-      const H = fm?.scrollHeight || ta.scrollHeight;
-      if (fm && H) ys = [...fm.querySelectorAll('mark.fm')].map((mk) => mk.offsetTop / H);
+    if (!fb.dom && ta) { // 편집기: 줄바꿈까지 반영한 문서 높이 기준 (안 보이는 곳은 편집기의 추정 높이)
+      if (ta.cm) { box = ta.scroller; ys = ta.findYs(fb.matches); }
     } else if (fb.dom) { // 보기 모드: 첫 mark 의 스크롤 컨테이너 기준
       let p = fb.matches[0].parentElement;
       while (p && p !== document.body) { const o = getComputedStyle(p).overflowY; if ((o === 'auto' || o === 'scroll') && p.scrollHeight > p.clientHeight) break; p = p.parentElement; }
@@ -4434,13 +4337,9 @@ function drawFindMarks() {
 const fmRO = { box: null, ro: new ResizeObserver(() => { if (fb.open) requestAnimationFrame(drawFindMarks); }) };
 addEventListener('resize', () => { if (fb.open) drawFindMarks(); });
 const stepFind = (d) => { if (fb.matches.length) gotoFind(fb.idx + d); };
-function renderFM() { // 입력창 뒤 레이어: 모든 일치(+현재 일치)를 칠한다
-  const fm = $('pre.fm'), ta = $('textarea.editor'); if (!fm || !ta) return;
-  if (!fb.open || fb.dom || !fb.matches.length) { fm.textContent = ''; return; }
-  const text = ta.value; let out = '', p = 0;
-  fb.matches.forEach((m, i) => { out += escHtml(text.slice(p, m.s)) + `<mark class="fm${i === fb.idx ? ' cur' : ''}">` + escHtml(text.slice(m.s, m.e)) + '</mark>'; p = m.e; });
-  fm.innerHTML = out + escHtml(text.slice(p)) + '\n';
-  fm.scrollTop = ta.scrollTop; fm.scrollLeft = ta.scrollLeft;
+function renderFM() { // 편집기 안의 모든 일치(+현재 일치)를 칠한다
+  const ta = edTa(); if (!ta?.cm) return;
+  ta.setFind(!fb.open || fb.dom ? [] : fb.matches, fb.idx);
 }
 
 // ───────── 이미지 뷰어 ─────────
@@ -4882,7 +4781,7 @@ for (const kind of ['copy', 'cut']) document.addEventListener(kind, (e) => { // 
 // Ctrl+Shift+V (⌘⇧V 도): 글자만 붙여넣기 — 첨부(이미지)·링크 변환 없이 일반 텍스트를 앞뒤 공백을 지워(strip) 넣는다
 let plainPasteAt = 0;
 const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
-const isTextField = (t) => t?.closest?.('textarea, input:not([type=checkbox]):not([type=radio]):not([type=button])');
+const isTextField = (t) => taOf(t) || t?.closest?.('textarea, input:not([type=checkbox]):not([type=radio]):not([type=button])');
 function insertPlain(ta, raw) {
   const text = (raw || '').trim(); if (!text) return;
   ta.focus();
@@ -5308,7 +5207,7 @@ function indentKey(e, ta, md) {
 async function attachFiles(files, taOverride) {
   const t = cur(); if (!t || t.kind !== 'md' || !files.length) return;
   if (t.mode === 'smart' && !taOverride) return smartCtx?.attach(files);   // 스마트 편집: 편집 중이 아니면 블록으로 추가
-  const ta = taOverride || $('textarea.editor'); if (!ta) return;
+  const ta = taOverride || edTa(); if (!ta) return;
   const { parts } = await uploadFiles(t, files); if (!parts.length) return;
   ta.focus(); document.execCommand('insertText', false, parts.join('\n'));   // 커서 위치에 삽입 (⌘Z 로 되돌릴 수 있다)
 }
@@ -5927,7 +5826,7 @@ $('#root-name').onclick = () => openPicker('dir'); $('#root-name').style.cursor 
 
 // ───────── 본문 글자 크기: ⌘/Ctrl + / - / 0 (UI 는 고정, 편집기·마크다운·CSV·트리뷰 글자만 변경) ─────────
 let contentScale = Math.min(3, Math.max(0.6, Number(store.get('contentScale', 1)) || 1));
-const applyScale = () => document.documentElement.style.setProperty('--cz', contentScale);
+const applyScale = () => { document.documentElement.style.setProperty('--cz', contentScale); edTa()?.view?.requestMeasure(); };   // 편집기는 줄 높이를 다시 잰다
 let zoomFlash;
 function drawZoom(flash) { // 상태바에 배율 표시: 100% 가 아니면 계속, 100% 일 땐 조절 직후에만 잠깐
   const z = $('#st-zoom'), pct = Math.round(contentScale * 100);
