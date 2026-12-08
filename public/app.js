@@ -4034,6 +4034,7 @@ function sqlView(t) {
     if (t.running || t.asking) return; closeAc();
     t.asking = true; try { return await runSql(page); } finally { t.asking = false; }   // 확인 창이 떠 있는 동안 다시 실행하지 않는다
   };
+  let ranAt = 0;
   const runSql = async (page) => {
     if (pend().size && !await uiConfirm('적용하지 않은 셀 변경이 있습니다. 버리고 계속할까요?', { ok: '버리고 계속', danger: true })) return;
     let sql, where = '';
@@ -4061,7 +4062,7 @@ function sqlView(t) {
       st.className = 'st err'; st.textContent = where ? `오류 (편집기 ${where})` : '오류'; out.replaceChildren(el('div', { className: 'msg err', textContent: e.message })); t.res = null; paintEdits();
       if (e.code === 'NO_DRIVER') { const c = dbUi.conns.find((x) => x.id === t.connId); if (c) { const b = el('button', { textContent: '드라이버 설치 후 다시 실행' }); b.onclick = async () => { b.disabled = true; b.textContent = '설치 중…'; try { await api('POST', 'db/driver', {}, { kind: c.kind }); loadDb(); t.running = false; t.run(); } catch (er) { toast(er.message); b.disabled = false; } }; out.append(b); } }
     }
-    t.running = false; paintBtns();
+    t.running = false; ranAt = Date.now(); paintBtns();
   };
   go.onclick = () => t.run();
   stop.onclick = async () => { try { const r = await api('POST', 'db/cancel', {}, { id: t.connId }); if (!r.ok) toast(r.note || '취소할 쿼리가 없습니다'); } catch (e) { toast(e.message); } };
@@ -4100,8 +4101,10 @@ function sqlView(t) {
   ta.addEventListener('input', () => { t.sql = ta.value; consPut(t); paint(); mark = shiftMark(mark, prevVal, ta.value); prevVal = ta.value; if (!mark) clearTimeout(markTimer); curUpd(); if (document.activeElement === ta) acShow(false); });
   ta.addEventListener('blur', () => setTimeout(closeAc, 120)); keepLeftOnMultiSel(ta);
   ta.addEventListener('click', closeAc);
+  // 실행하면서 습관처럼 누른 Enter·타이핑이 SQL 을 바꾸지 않게: 실행 중과 실행 시작·끝 1초 동안 Enter 는 무시, 선택 영역을 덮어쓰는 입력도 무시 (선택해 실행하면 선택이 남아 있다)
   ta.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); t.run(); return; }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); ranAt = Date.now(); t.run(); return; }
+    if ((t.running || Date.now() - ranAt < 1000) && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Enter' || (ta.selectionStart !== ta.selectionEnd && (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Process' || e.isComposing)))) { e.preventDefault(); return; }
     if (e.ctrlKey && e.code === 'Space') { e.preventDefault(); acShow(true); return; }
     if (ac && !e.isComposing && e.keyCode !== 229) {
       if (e.key === 'ArrowDown') { e.preventDefault(); return acMove(1); }
