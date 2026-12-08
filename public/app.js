@@ -623,6 +623,57 @@ function afterTyping(fn, quiet = 1000) {
   if (wait > 0) return setTimeout(() => afterTyping(fn, quiet), wait);
   fn();
 }
+// ───────── 입력 지연 측정 (설정 → 진단) ─────────
+// 키를 누른 순간(이벤트 시각) → 그 입력이 화면에 그려질 때까지를 잰다. 그사이 메인 스레드를 막은 일은 단계별로 모으고,
+// 70ms 넘게 멈춘 구간은 그때 돈 단계와 함께 남긴다. 상태줄의 ⌨ 를 누르면 리포트를 복사 (다른 기기에서 원인을 찾을 때)
+const perf = { on: false, keys: [], phases: new Map(), recent: [], gaps: [], tick: 0, timer: 0, wrapped: null };
+function perfAdd(name, t0) {
+  if (!perf.on) return;
+  const now = performance.now(), d = now - t0, p = perf.phases.get(name) || { n: 0, sum: 0, max: 0 };
+  p.n++; p.sum += d; p.max = Math.max(p.max, d); perf.phases.set(name, p);
+  perf.recent.push({ name, end: now, d }); if (perf.recent.length > 400) perf.recent.splice(0, 200);
+}
+const PERF_FNS = { renderTree: '트리', drawGit: 'git 목록', computeGitMarks: 'git 표시', drawRecent: '최신 문서', renderTabs: '탭', renderToolbar: '툴바', validate: '상태줄 검사',
+  mdApply: '미리보기 반영', mdRenderFull: '미리보기 전체', runFileFind: '찾기 표시', syncTab: '외부 변경 확인', renderContent: '화면 다시 만들기', onFsFlush: '파일 감시 반영', saveNow: '저장(동기 부분)', updatePreview: '미리보기 예약' };
+function perfSet(on) {
+  perf.on = on; const b = $('#st-perf'); b.hidden = !on; clearInterval(perf.timer);
+  if (on) {
+    Object.assign(perf, { keys: [], phases: new Map(), recent: [], gaps: [], tick: performance.now() });
+    perf.wrapped ||= Object.fromEntries(Object.keys(PERF_FNS).filter((n) => typeof window[n] === 'function').map((n) => [n, window[n]]));
+    for (const [n, f] of Object.entries(perf.wrapped)) window[n] = function (...a) { const t0 = performance.now(); try { return f.apply(this, a); } finally { perfAdd(PERF_FNS[n], t0); } };
+    perf.timer = setInterval(() => {   // 메인 스레드가 멈춘 구간 찾기 (WebKit 에는 longtask 관찰이 없어 직접)
+      const now = performance.now(), gap = now - perf.tick; perf.tick = now;
+      if (gap > 70) perf.gaps.push({ at: now, d: gap, what: perf.recent.filter((x) => x.end > now - gap && x.d > 3).map((x) => `${x.name} ${Math.round(x.d)}`) });
+      if (perf.gaps.length > 50) perf.gaps.shift();
+    }, 20);
+    b.textContent = '⌨ 측정 중'; b.title = '입력 지연 측정 중 — 클릭: 리포트 복사';
+  } else if (perf.wrapped) for (const [n, f] of Object.entries(perf.wrapped)) window[n] = f;
+}
+document.addEventListener('keydown', (e) => {
+  if (!perf.on || e.metaKey || e.ctrlKey) return;
+  const start = performance.now(), t0 = e.timeStamp > 0 && e.timeStamp <= start ? e.timeStamp : start;
+  requestAnimationFrame(() => setTimeout(() => {   // 다음 프레임이 그려진 직후
+    const k = { total: performance.now() - t0, wait: start - t0, ime: e.isComposing || e.keyCode === 229 };
+    perf.keys.push(k); if (perf.keys.length > 2000) perf.keys.shift();
+    const b = $('#st-perf'), ms = Math.round(k.total); b.textContent = `⌨ ${ms}ms`; b.classList.toggle('slow', ms > 50);
+  }, 0));
+}, true);
+function perfReport() {
+  const q = (arr, p) => { if (!arr.length) return 0; const s = [...arr].sort((a, b) => a - b); return Math.round(s[Math.min(s.length - 1, Math.floor(s.length * p))]); };
+  const tot = perf.keys.map((k) => k.total), wait = perf.keys.map((k) => k.wait), t = cur(), ta = $('textarea.editor');
+  const lines = [
+    `shooting-star 입력 지연 측정 — 키 ${perf.keys.length}개 (한글 조합 중 ${perf.keys.filter((k) => k.ime).length})`,
+    `환경: ${navigator.userAgent.replace(/^Mozilla\/5\.0 /, '')} · 코어 ${navigator.hardwareConcurrency || '?'} · 워커 ${mdWorker ? '사용' : mdWorker === false ? '실패' : '아직'} · md-fix ${typeof mdFixSource === 'function' ? 'O' : 'X'}`,
+    t ? `문서: ${t.path.split('/').pop()} ${(t.content.length / 1024).toFixed(0)}KB ${t.content.split('\n').length}줄 · 모드 ${t.mode} · 줄바꿈 ${state.wrap ? '켬' : '끔'} · 편집기 ${ta ? ta.clientWidth + '×' + ta.clientHeight : '-'} · 작업 폴더 트리 ${$('#tree')?.childElementCount || 0}행` : '문서 없음',
+    `키 → 화면: 중앙 ${q(tot, 0.5)}ms · 90% ${q(tot, 0.9)}ms · 최대 ${q(tot, 1)}ms   (키 이벤트가 처리되기까지 기다린 시간: 중앙 ${q(wait, 0.5)}ms · 최대 ${q(wait, 1)}ms)`,
+    '단계별 (횟수 · 합계 · 최대):',
+    ...[...perf.phases].sort((a, b) => b[1].sum - a[1].sum).map(([n, p]) => `  ${n}: ${p.n}회 · ${Math.round(p.sum)}ms · 최대 ${Math.round(p.max)}ms`),
+    `70ms 넘게 멈춤: ${perf.gaps.length}회`,
+    ...perf.gaps.slice().sort((a, b) => b.d - a.d).slice(0, 10).map((g) => `  ${Math.round(g.d)}ms ← ${g.what.join(', ') || '(우리 코드 밖: 브라우저 배치·그리기 / 다른 일)'}`),
+  ];
+  return lines.join('\n');
+}
+$('#st-perf').onclick = () => { const r = perfReport(); copy(r, '입력 지연 리포트 복사됨'); uiAlert(r); };   // 화면에서 바로 읽을 수 있게 창으로도
 let fsTimer, fsPend = null;
 function onFsEvent(d0) { // d0: { paths, all } — 미루는 동안 들어온 이벤트는 합친다
   fsPend ||= { all: false, paths: new Set() };
@@ -923,12 +974,13 @@ function renderContent() {
     const paint = () => { // 색칠은 프레임당 한 번
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
-        const v = ta.value, on = lang && v.length < 5e6;
+        const t0 = performance.now(), v = ta.value, on = lang && v.length < 5e6;
         ta.classList.toggle('hlon', !!on);
         if (!on) { pre.innerHTML = ''; hlWin = null; hlRows = null; }
         else paintRows(v);
         pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
         paintLn();
+        perfAdd('편집기 색칠·줄번호', t0);
       });
     };
     ta.onscroll = () => {
@@ -936,10 +988,12 @@ function renderContent() {
       if (hlWin) { const [f, l] = visRange(hlWin.n), q = HL_MARGIN() / 4; if ((f < hlWin.a + q && hlWin.a > 0) || (l > hlWin.b - q && hlWin.b < hlWin.n)) paint(); }   // 색칠한 범위 끝에 가까워지면 다시
     };
     ta.oninput = () => {
+      const t0 = performance.now();
       t.content = ta.value; if (t._view) t._view.content = t.content;
       syncDirtyUi(t); validateSoon(); updatePreview(); paint();
       if (fb.open) { clearTimeout(fb.timer); fb.timer = setTimeout(() => runFileFind(false), 120); }
       autosave(t);   // 입력을 멈추면 자동 저장 (설정)
+      perfAdd('입력 처리', t0);
     };
     paint(); keepLeftOnMultiSel(ta);
     ta.onkeydown = (e) => {
@@ -985,8 +1039,8 @@ function renderContent() {
 function syncDirtyUi(t) {
   const d = dirty(t), key = d + '|' + (isMemo(t.path) ? memoTitle(t.content) : '');
   if (t._uiKey === key) return;
-  t._uiKey = key;
   renderTabs(); renderToolbar();
+  t._uiKey = key;   // renderTabs 가 모든 탭의 _uiKey 를 지우므로 그린 뒤에 기억한다 (먼저 기억하면 키마다 탭·툴바를 통째로 다시 만들었다)
   $('#tree')?.querySelector(`.row[data-path="${CSS.escape(t.path)}"]`)?.classList.toggle('dirty', d);
 }
 // 줄바꿈 모드 줄 번호·색칠 레이어: 앞뒤로 같은 줄은 그대로 두고 바뀐 줄의 <div> 만 바꾼다 (키 입력마다 문서 전체 innerHTML 을 만들지 않게)
@@ -2347,6 +2401,7 @@ function openSettings() {
       el('div', { className: 'st-sec', textContent: 'Git' }),
       row(settings.mdBreaks !== false, '마크다운: 줄바꿈을 그대로 보이기', '문단 안에서 Enter(스마트 편집은 Shift+Enter)로 바꾼 줄이 보기에서도 줄바꿈으로 보입니다. 끄면 GitHub 처럼 한 줄로 이어 붙입니다 (파일 내용은 바뀌지 않음)', (v) => { settings.mdBreaks = v; saveSettings(); for (const x of state.tabs) x._view = null; renderContent(); }),
       row(settings.gitMarks !== false, '트리에 git 변경 표시', '변경된 파일/폴더에 색과 표시 (끄면 git 상태를 미리 읽지 않음)', (v) => { settings.gitMarks = v; saveSettings(); if (v) loadGit(); else computeGitMarks(); }),
+      row(perf.on, '입력 지연 측정 (진단)', '켜면 상태줄에 키 하나가 화면에 나오기까지 걸린 시간(⌨)이 보입니다. ⌨ 를 누르면 원인 분석용 리포트가 복사됩니다 (앱을 다시 열면 꺼짐)', (v) => perfSet(v)),
       row(settings.checkUpdates !== false, '시작할 때 업데이트 자동 확인', 'GitHub 에 최신 버전 조회 요청 1건 (끄면 요청 없음)', (v) => { settings.checkUpdates = v; saveSettings(); if (!v) $('#st-update').hidden = true; }),
       el('div', { className: 'st-foot' }, reset, close));
   };
@@ -2568,6 +2623,8 @@ function computeGitMarks() {
 async function loadGit(fresh = true) {   // 버튼 onclick 처럼 인자가 이벤트여도 fresh
   const seq = ++gitSeq; let r;
   try { r = await api('GET', 'git/repos', fresh === false ? {} : { fresh: 1 }); } catch (e) { if (seq === gitSeq && state.view === 'git') $('#git-list').replaceChildren(el('div', { className: 'git-empty', textContent: 'Git 정보를 읽지 못했습니다: ' + e.message })); return; }
+  if (seq !== gitSeq) return;
+  if (performance.now() - lastInputAt < 1000) await new Promise((res) => afterTyping(res));   // 큰 repo 는 응답이 늦다: 그사이 다시 치고 있으면 결과 반영(트리·목록 다시 그리기)도 입력이 멈춘 뒤에
   if (seq !== gitSeq) return;
   const sig = JSON.stringify([r.repos, [...gitUi.busy], [...gitUi.err]]), same = sig === gitUi.sig; gitUi.sig = sig;   // 진행 중·오류 표시가 바뀌어도 다시 그린다
   gitUi.repos = r.repos; gitUi.loaded = true; if (state.view === 'git' && !(same && $('#git-list').childElementCount)) drawGit(); computeGitMarks();   // 바뀐 게 없으면 다시 그리지 않는다 (커밋 메시지를 치는 중에 커서가 튀고 한글 조합이 끊긴다)

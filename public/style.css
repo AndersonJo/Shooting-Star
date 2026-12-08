@@ -737,6 +737,7 @@ mark.fmd.cur { background: var(--accent); color: var(--bg); }
 .smart-doc:hover .sb-tail, .smart-doc .sb-tail:only-child { opacity: .75; }
 
 #st-save { color: var(--ok); }
+#st-perf { cursor: pointer; font-variant-numeric: tabular-nums; } #st-perf.slow { color: var(--err); }
 
 /* 탭: 클릭/더블클릭/드래그해도 글자가 선택되지 않게 */
 #tabs, .tab { -webkit-user-select: none; user-select: none; }
