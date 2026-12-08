@@ -1476,6 +1476,7 @@ $('#tree').addEventListener('contextmenu', (ev) => {
   if (state.platform === 'darwin') items.push(['터미널에서 열기', () => revealPath(p, 'terminal')]);
   if (row && !isDir && isEnc(p)) items.push(['🔓 암호 해제 (평문으로 되돌리기)…', () => decryptEntry(p)], ['지금 잠그기', lockAll]);
   else if (row && !isDir && kindOf(p) !== 'image') items.push(['🔒 암호화…', () => encryptEntry(p)]);
+  if (row && !isDir && gitMarks.files.has(p)) items.push(['± 변경 내용 보기 (커밋 전)', () => openChange(p)]);
   items.push(['Git', null, '', gitMenu({ path: p, isDir })]);
   if (row) items.push(
     ['이름 변경…', () => renameEntry(p)],
@@ -2628,6 +2629,15 @@ async function gitCommit(r, push) {
   } catch (e) { gitUi.err.set(key, e.message); setStatus(`${r.name}: 커밋 실패`, 'err'); }
   gitUi.busy.delete(key); await loadGit();
 }
+// 트리·편집기에서 고른 파일의 커밋 전 변경을 diff 탭으로 (git 상태를 아직 안 읽었으면 읽고 나서)
+async function openChange(p) {
+  const find = () => { for (const r of gitUi.repos) for (const f of r.files) if (f.rp === p) return [r, f]; return null; };
+  let hit = find();
+  if (!hit) { await loadGit(true); hit = find(); }
+  if (!hit) return toast('커밋 전 변경이 없습니다 (또는 git repo 밖의 파일)');
+  await flushAll();   // 편집 중인 내용이 디스크에 저장된 뒤의 diff 를 보도록
+  showGitDiff(...hit);
+}
 async function showGitDiff(r, f) {   // 본문 영역에 diff 탭으로 연다 (팝업 아님)
   const p = `@diff/${r.abs}/${f.path}`; let t = tabOf(p);
   if (!t) {
@@ -2758,6 +2768,7 @@ function gitMenu({ path: p, isDir, range: r }) {
     file ? ['이 파일 히스토리', () => openHistory({ path: p, scope: 'file' })] : p ? ['이 폴더 히스토리', () => openHistory({ path: p, scope: 'dir' })] : null,
     r ? [`${r.sel ? '선택한 부분' : r.a === r.b ? '이 줄' : '이 블록'} 히스토리 (${lr})`, () => openHistory({ path: p, scope: 'lines', a: r.a, b: r.b })] : null,
   ];
+  if (file) items.push('-', ['변경 내용 보기 (커밋 전, git diff)', () => openChange(p)]);
   if (text) items.push('-', [t?.blame ? 'Blame 끄기' : 'Blame 보기 (줄마다 마지막 커밋)', () => toggleBlame(p)]);
   items.push('-', [`${w}에서 ${file ? '파일' : '폴더'} 열기`, () => openRemote(p, { isDir })]);
   if (r) items.push([`${w}에서 이 줄 열기 (${lr})`, () => openRemote(p, { a: r.a, b: r.b })]);
