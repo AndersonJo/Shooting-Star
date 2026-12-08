@@ -886,7 +886,7 @@ function renderContent() {
       const first = state.wrap ? Math.floor((ta.scrollTop / Math.max(1, ta.scrollHeight)) * n) : Math.floor(ta.scrollTop / lh);
       return [first, first + rows];
     };
-    const hlWindow = (v) => {
+    const hlRange = (v) => {   // 색칠할 줄 범위 [a, b) 와 줄 시작 위치들
       const starts = [0]; for (let i = v.indexOf('\n'); i >= 0; i = v.indexOf('\n', i + 1)) starts.push(i + 1);
       const n = starts.length, [f, l] = visRange(n), M = HL_MARGIN();
       let a = Math.max(0, f - M); const b = Math.min(n, l + M);
@@ -895,6 +895,23 @@ function renderContent() {
         for (let i = 0; i < a; i++) { fence.lastIndex = starts[i]; if (fence.test(v)) open = open < 0 ? i : -1; }
         if (open >= 0) a = open;
       }
+      return { starts, n, a, b };
+    };
+    // 줄바꿈 모드: 색칠 레이어를 줄마다 <div> 로 두고 바뀐 줄만 바꾼다. 한 덩어리 글자를 통째로 갈아 끼우면
+    // 문서 전체의 줄 접기를 다시 계산해 큰 문서에서 키 하나에 100ms 넘게 걸렸다 (줄 번호 레이어와 같은 방식)
+    let hlRows = null;
+    const paintRows = (v) => {
+      const lines = v.split('\n'); let rows;
+      if (v.length < HL_FULL) { rows = hlSplitLines(highlight(lang, v)); hlWin = null; }
+      else {
+        const { n, a, b } = hlRange(v), mid = hlSplitLines(highlight(lang, lines.slice(a, b).join('\n')));
+        rows = lines.map((l, i) => (i >= a && i < b ? mid[i - a] : highlight(null, l)));
+        hlWin = { a, b, n };
+      }
+      hlRows = paintLnWrap(pre, rows, hlRows, true);
+    };
+    const hlWindow = (v) => {
+      const { starts, n, a, b } = hlRange(v);
       const A = starts[a], B = b < n ? starts[b] : v.length, mid = document.createElement('span');
       mid.innerHTML = highlight(lang, v.slice(A, B));
       pre.replaceChildren(v.slice(0, A), mid, v.slice(B) + '\n');
@@ -905,7 +922,8 @@ function renderContent() {
       raf = requestAnimationFrame(() => {
         const v = ta.value, on = lang && v.length < 5e6;
         ta.classList.toggle('hlon', !!on);
-        if (!on) { pre.innerHTML = ''; hlWin = null; }
+        if (!on) { pre.innerHTML = ''; hlWin = null; hlRows = null; }
+        else if (state.wrap) paintRows(v);
         else if (v.length < HL_FULL) { pre.innerHTML = highlight(lang, v) + '\n'; hlWin = null; }
         else hlWindow(v);
         pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
@@ -969,9 +987,10 @@ function syncDirtyUi(t) {
   renderTabs(); renderToolbar();
   $('#tree')?.querySelector(`.row[data-path="${CSS.escape(t.path)}"]`)?.classList.toggle('dirty', d);
 }
-// 줄바꿈 모드 줄 번호 레이어: 앞뒤로 같은 줄은 그대로 두고 바뀐 줄의 <div> 만 바꾼다 (키 입력마다 문서 전체 innerHTML 을 만들지 않게)
-function paintLnWrap(pre, lines, prev) {
-  const line = (l) => { const d = document.createElement('div'); d.textContent = l || ' '; return d; };
+// 줄바꿈 모드 줄 번호·색칠 레이어: 앞뒤로 같은 줄은 그대로 두고 바뀐 줄의 <div> 만 바꾼다 (키 입력마다 문서 전체 innerHTML 을 만들지 않게)
+// html=true 이면 lines 는 줄별 HTML (색칠 결과)
+function paintLnWrap(pre, lines, prev, html = false) {
+  const line = (l) => { const d = document.createElement('div'); if (html) { d.innerHTML = l; if (!d.textContent) d.append(' '); } else d.textContent = l || ' '; return d; };   // 빈 줄도 한 줄 높이 (여러 줄 span 안의 빈 줄은 '<span></span>' 만 남는다)
   if (!prev || pre.childElementCount !== prev.length) { pre.replaceChildren(...lines.map(line)); return lines; }
   let a = 0; const m = Math.min(lines.length, prev.length);
   while (a < m && lines[a] === prev[a]) a++;
@@ -983,18 +1002,21 @@ function paintLnWrap(pre, lines, prev) {
   pre.insertBefore(frag, ref);
   return lines;
 }
+// 색칠 HTML(<span class="tk-…"> 만 씀)을 줄별 HTML 로 나눈다: 여러 줄에 걸친 span 은 줄 끝에서 닫고 다음 줄에서 다시 연다
+function hlSplitLines(html) {
+  const out = [], stack = [], re = /<span [^>]*>|<\/span>|\n/g; let cur = '', p = 0, m;
+  while ((m = re.exec(html))) {
+    cur += html.slice(p, m.index); p = re.lastIndex;
+    if (m[0] === '\n') { out.push(cur + '</span>'.repeat(stack.length)); cur = stack.join(''); }
+    else if (m[0] === '</span>') { stack.pop(); cur += m[0]; }
+    else { stack.push(m[0]); cur += m[0]; }
+  }
+  out.push(cur + html.slice(p)); return out;
+}
 let validateT;
 const validateSoon = () => { clearTimeout(validateT); validateT = setTimeout(validate, 150); };   // JSON/YAML 검사·크기 계산은 입력이 잠깐 멈추면
 
 // ───────── 마크다운 분할 보기: 스크롤 동기화 + 편집 중인 곳 따라가기 ─────────
-// 미리보기의 최상위 요소 ↔ 원문 줄 번호. 토큰 수와 요소 수가 맞지 않으면(원시 HTML 등) null → 비율로 동기화
-function mdAnchors(pv, text) {
-  const root = pv.firstElementChild; if (!root) return null;
-  let line = 0; const starts = [];
-  for (const tk of marked.lexer(text)) { if (tk.type !== 'space') starts.push(line); line += tk.raw.split('\n').length - 1; }
-  const kids = [...root.children]; if (kids.length !== starts.length) return null;
-  return kids.map((e, i) => ({ e, line: starts[i] }));
-}
 function splitSync(ta, pv) {
   if (!pv) return;
   const nLines = () => ta.value.split('\n').length + 1;
@@ -1058,10 +1080,10 @@ function updatePreview() {
   previewTimer = setTimeout(() => {
     try {
       if (t.mode === 'table') pv.replaceChildren(renderCSV(t));
-      else if (t.kind === 'md') { const doc = renderMarkdown(t); reuseImgs(pv, doc); pv.replaceChildren(doc); }
+      else if (t.kind === 'md') renderMarkdownInto(pv, t);
       else if (t.mode === 'tree') pv.replaceChildren(renderObjTree(t));
     } catch (e) { pv.replaceChildren(el('pre', { className: 'tree', textContent: e.message, style: 'color:var(--err)' })); }
-    if (t.mode === 'split' && t.kind === 'md') { pv._anchors = mdAnchors(pv, t.content); }
+    if (t.mode === 'split' && t.kind === 'md') { pv._anchors = pv.firstElementChild?._md?.anchors || null; }
     if (pendingPvScroll != null) { pv.scrollTop = pendingPvScroll; pendingPvScroll = null; }   // 외부 변경으로 다시 그려도 보던 위치 유지
     else if (t.mode === 'split' && t.kind === 'md' && pv._sync) pv._sync.follow();           // 편집 중인 곳이 미리보기에서 보이게
     if (fb.open) runFileFind(false);   // 미리보기가 다시 그려지면 표시도 다시
@@ -1086,11 +1108,58 @@ function mdSanitize(html) {
   tpl.content.querySelectorAll('[class]').forEach((n) => { const keep = [...n.classList].filter((c) => /^(language-|lang-)/.test(c)); if (keep.length) n.className = keep.join(' '); else n.removeAttribute('class'); });
   return tpl.innerHTML;
 }
+// 미리보기를 블록(최상위 토큰) 단위로 다시 그린다: 앞뒤로 원문이 같은 블록은 이전 DOM 을 그대로 두고 바뀐 가운데 블록만 변환·정화·후처리한다.
+// (큰 문서에서 한 글자마다 문서 전체를 marked → DOMPurify → 후처리 → 레이아웃 하느라 입력이 멈췄다.)
+// 참조 링크 정의([x]: url)가 바뀌면 다른 블록의 링크도 달라지므로 전체를 다시 그린다.
+function renderMarkdownInto(pv, t) {
+  const breaks = settings.mdBreaks !== false;
+  marked.setOptions({ gfm: true, breaks });
+  const toks = marked.lexer(t.content), links = JSON.stringify(toks.links || {}), key = `${t.path}|${breaks}`;
+  const blocks = []; let line = 0;   // { raw, tok, line(원문 시작 줄) }
+  for (const tk of toks) { if (tk.type !== 'space') blocks.push({ raw: tk.raw, tok: tk, line }); line += tk.raw.split('\n').length - 1; }
+  let root = pv.firstElementChild, st = root?._md;
+  const full = !st || st.key !== key || st.links !== links || !root.isConnected || root.parentNode !== pv || pv.childElementCount !== 1;
+  const prev = full ? [] : st.blocks;
+  let a = 0; while (a < prev.length && a < blocks.length && prev[a].raw === blocks[a].raw) a++;
+  let b = 0; while (b < prev.length - a && b < blocks.length - a && prev[prev.length - 1 - b].raw === blocks[blocks.length - 1 - b].raw) b++;
+  const atts = [], fresh = [];
+  for (let i = a; i < blocks.length - b; i++) {
+    const box = el('div');
+    try { box.innerHTML = mdSanitize(marked.parser(Object.assign([blocks[i].tok], { links: toks.links || {} }))); } catch { box.textContent = blocks[i].raw; }
+    mdPost(box, t, atts); fresh.push([...box.childNodes]);
+  }
+  if (full) {
+    const old = root; root = el('div', { className: 'md' }); root.append(...fresh.flat());
+    if (old) reuseImgs(old, root);
+    pv.replaceChildren(root);
+  } else {
+    const gone = prev.slice(a, prev.length - b).flatMap((x) => x.nodes), ref = prev[prev.length - b]?.nodes.find((n) => n.parentNode === root) || null;
+    if (gone.length && fresh.length) { const tmp = el('div'); tmp.append(...fresh.flat()); const old = el('div'); old.append(...gone); reuseImgs(old, tmp); fresh.splice(0, fresh.length, ...splitBack(fresh, tmp)); }
+    else for (const n of gone) n.remove();
+    const frag = document.createDocumentFragment(); frag.append(...fresh.flat()); root.insertBefore(frag, ref);
+  }
+  const nb = blocks.map((x, i) => ({ raw: x.raw, line: x.line, nodes: i < a ? prev[i].nodes : i >= blocks.length - b ? prev[prev.length - (blocks.length - i)].nodes : fresh[i - a] }));
+  // 분할 보기 스크롤 동기화용: 블록의 첫 요소 ↔ 원문 시작 줄
+  const anchors = []; for (const x of nb) { const e = x.nodes.find((n) => n.nodeType === 1); if (e) anchors.push({ e, line: x.line }); }
+  root._md = { key, links, blocks: nb, anchors };
+  if (atts.length) fillAttSizes(atts);
+}
+// reuseImgs 로 노드를 옮겨 쓴 뒤에도 블록별 노드 목록을 맞춘다 (img 가 바뀌어도 블록의 최상위 노드는 그대로라 순서대로 다시 나눈다)
+function splitBack(groups, box) {
+  const kids = [...box.childNodes]; let k = 0;
+  return groups.map((g) => g.map(() => kids[k++]));
+}
 function renderMarkdown(t, htmlOverride) { // htmlOverride: 이미 변환/정화된 HTML 조각(스마트 편집의 블록)
   marked.setOptions({ gfm: true, breaks: settings.mdBreaks !== false });   // 문단 안의 줄바꿈을 그대로 줄바꿈으로 (설정에서 끄면 표준 마크다운처럼 한 줄로 이어 붙임)
   const html = htmlOverride ?? mdSanitize(marked.parse(t.content));
   const doc = el('div', { className: 'md' }); doc.innerHTML = html;
-  const base = dirOf(t.path), atts = [];
+  const atts = []; mdPost(doc, t, atts);
+  if (atts.length) fillAttSizes(atts);
+  return doc;
+}
+// 변환된 마크다운 DOM 후처리: 이미지 주소, 링크(앱에서 열기·첨부 카드), 코드 색칠·복사 버튼, 제목 id. atts 에 첨부 카드를 모은다
+function mdPost(doc, t, atts) {
+  const base = dirOf(t.path);
   doc.querySelectorAll('img').forEach((img) => {
     const s = img.getAttribute('src');
     if (s && !/^([a-z]+:|\/\/|data:)/i.test(s)) {
@@ -1102,7 +1171,7 @@ function renderMarkdown(t, htmlOverride) { // htmlOverride: 이미 변환/정화
   doc.querySelectorAll('a').forEach((a) => {
     const h = a.getAttribute('href') || '';
     if (/^[a-z]+:|^\/\//i.test(h)) { a.target = '_blank'; a.rel = 'noopener noreferrer'; }
-    else if (h.startsWith('#')) { a.onclick = (e) => { e.preventDefault(); let id = h.slice(1); try { id = decodeURIComponent(id); } catch {} doc.querySelector('[id="' + CSS.escape(MD_ID + id) + '"]')?.scrollIntoView(); }; }
+    else if (h.startsWith('#')) { a.onclick = (e) => { e.preventDefault(); let id = h.slice(1); try { id = decodeURIComponent(id); } catch {} (a.closest('.md') || doc).querySelector('[id="' + CSS.escape(MD_ID + id) + '"]')?.scrollIntoView(); }; }
     else { // 상대 링크 → 앱에서 열기
       let rp = h.split(/[?#]/)[0]; try { rp = decodeURI(rp); } catch {}
       rp = resolveRel(base, rp);
@@ -1112,7 +1181,6 @@ function renderMarkdown(t, htmlOverride) { // htmlOverride: 이미 변환/정화
       else a.onclick = (e) => { e.preventDefault(); openFile(key); };
     }
   });
-  if (atts.length) fillAttSizes(atts);
   doc.querySelectorAll('pre > code[class*=language-]').forEach((code) => {
     const lang = langByName(code.className.match(/language-([\w+-]+)/)?.[1]);
     if (lang && code.textContent.length < 100000) code.innerHTML = highlight(lang, code.textContent);
@@ -1130,7 +1198,6 @@ function renderMarkdown(t, htmlOverride) { // htmlOverride: 이미 변환/정화
   });
   doc.querySelectorAll('[id]').forEach((n) => { if (!n.id.startsWith(MD_ID)) n.id = MD_ID + n.id; });
   doc.querySelectorAll('input[type=checkbox]').forEach((c) => { c.disabled = true; });
-  return doc;
 }
 
 // ───────── 첨부 파일: 링크 카드 / 뷰어 ─────────
