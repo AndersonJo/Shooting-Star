@@ -615,10 +615,24 @@ async function imgCheck(t) { // 크기·수정 시각이 달라졌을 때만 다
   const prev = t._sig; t._sig = sig;
   if (prev && prev.startsWith(p + '|') && prev !== sig && t.path === p) imgReload(t);
 }
-let fsTimer;
-function onFsEvent(d) { // d: { paths, all }
+// 입력 중에는 화면을 다시 그리는 백그라운드 일(파일 감시 반영·git 상태·최신 문서)을 미룬다: 마지막 입력 뒤 잠깐 조용할 때 한 번에
+let lastInputAt = 0;
+document.addEventListener('input', () => { lastInputAt = performance.now(); }, true);
+function afterTyping(fn, quiet = 1000) {
+  const wait = lastInputAt + quiet - performance.now();
+  if (wait > 0) return setTimeout(() => afterTyping(fn, quiet), wait);
+  fn();
+}
+let fsTimer, fsPend = null;
+function onFsEvent(d0) { // d0: { paths, all } — 미루는 동안 들어온 이벤트는 합친다
+  fsPend ||= { all: false, paths: new Set() };
+  if (d0.all) fsPend.all = true; else for (const p of d0.paths) fsPend.paths.add(p);
   clearTimeout(fsTimer);
-  fsTimer = setTimeout(async () => {
+  fsTimer = setTimeout(() => afterTyping(() => { if (fsPend) onFsFlush(); }), 150);
+}
+function onFsFlush() {
+  const d = { all: fsPend.all, paths: [...fsPend.paths] }; fsPend = null;
+  (async () => {
     if (d.all) childrenCache.clear(); else for (const p of d.paths) { childrenCache.delete(dirOf(p)); childrenCache.delete(p); }
     if (state.filter) await fetchFilterDirs();
     renderTree();
@@ -633,7 +647,7 @@ function onFsEvent(d) { // d: { paths, all }
     }
     if (isMemo(state.active) || isExt(state.active)) syncTab(cur());
     refreshMemos(); refreshGit(); loadRecentSoon();
-  }, 150);
+  })();
 }
 function connectEvents() {
   if (typeof EventSource === 'undefined') return;
@@ -897,8 +911,8 @@ function renderContent() {
       }
       return { starts, n, a, b };
     };
-    // 줄바꿈 모드: 색칠 레이어를 줄마다 <div> 로 두고 바뀐 줄만 바꾼다. 한 덩어리 글자를 통째로 갈아 끼우면
-    // 문서 전체의 줄 접기를 다시 계산해 큰 문서에서 키 하나에 100ms 넘게 걸렸다 (줄 번호 레이어와 같은 방식)
+    // 색칠 레이어는 줄마다 <div> 로 두고 바뀐 줄만 바꾼다 (줄바꿈 모드든 아니든). 한 덩어리 글자를 통째로 갈아 끼우면
+    // 문서 전체를 다시 배치해 큰 문서(긴 링크가 많은 줄)에서 키 하나에 60~100ms 넘게 걸렸다 (줄 번호 레이어와 같은 방식)
     let hlRows = null;
     const paintRows = (v) => {
       const lines = v.split('\n'); let rows;
@@ -910,22 +924,13 @@ function renderContent() {
       }
       hlRows = paintLnWrap(pre, rows, hlRows, true);
     };
-    const hlWindow = (v) => {
-      const { starts, n, a, b } = hlRange(v);
-      const A = starts[a], B = b < n ? starts[b] : v.length, mid = document.createElement('span');
-      mid.innerHTML = highlight(lang, v.slice(A, B));
-      pre.replaceChildren(v.slice(0, A), mid, v.slice(B) + '\n');
-      hlWin = { a, b, n };
-    };
     const paint = () => { // 색칠은 프레임당 한 번
       cancelAnimationFrame(raf);
       raf = requestAnimationFrame(() => {
         const v = ta.value, on = lang && v.length < 5e6;
         ta.classList.toggle('hlon', !!on);
         if (!on) { pre.innerHTML = ''; hlWin = null; hlRows = null; }
-        else if (state.wrap) paintRows(v);
-        else if (v.length < HL_FULL) { pre.innerHTML = highlight(lang, v) + '\n'; hlWin = null; }
-        else hlWindow(v);
+        else paintRows(v);
         pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
         paintLn();
       });
@@ -948,9 +953,10 @@ function renderContent() {
         e.preventDefault(); document.execCommand('insertText', false, '  ');
       } else if (e.key === 'Escape' && fb.open) { e.preventDefault(); closeFileFind(); }
     };
-    const upd = () => {
-      const before = ta.value.slice(0, ta.selectionStart).split('\n');
-      $('#st-pos').textContent = `Ln ${before.length}, Col ${before.at(-1).length + 1}`;
+    const upd = () => {   // 줄·칸 위치: 문서를 잘라 나누지 않고 줄바꿈만 센다
+      const v = ta.value, p = ta.selectionStart; let n = 1, ls = 0;
+      for (let i = v.indexOf('\n'); i >= 0 && i < p; i = v.indexOf('\n', i + 1)) { n++; ls = i + 1; }
+      $('#st-pos').textContent = `Ln ${n}, Col ${p - ls + 1}`;
     };
     ta.onkeyup = ta.onclick = upd;
     if (t.kind === 'md') { // 이미지·파일 붙여넣기 / 끌어놓기 → 첨부
@@ -995,11 +1001,12 @@ function paintLnWrap(pre, lines, prev, html = false) {
   let a = 0; const m = Math.min(lines.length, prev.length);
   while (a < m && lines[a] === prev[a]) a++;
   let b = 0; while (b < m - a && lines[lines.length - 1 - b] === prev[prev.length - 1 - b]) b++;
-  const kids = pre.children, end = prev.length - b, ref = kids[end] || null;
-  for (let i = end - 1; i >= a; i--) kids[i].remove();
-  const frag = document.createDocumentFragment();
-  for (let i = a; i < lines.length - b; i++) frag.append(line(lines[i]));
-  pre.insertBefore(frag, ref);
+  // 가운데: 줄이 늘었으면 a 에 끼우고 줄었으면 a 에서 빼고, 나머지는 줄끼리 비교해 다른 줄만 바꾼다
+  // (Enter 한 번에 색칠 범위 끝도 한 줄 밀리는데, 그 사이를 통째로 다시 만들면 수백 줄을 다시 배치했다)
+  const kids = pre.children, d = lines.length - prev.length, oldEnd = prev.length - b;
+  if (d > 0) { const frag = document.createDocumentFragment(); for (let i = a; i < a + d; i++) frag.append(line(lines[i])); pre.insertBefore(frag, kids[a] || null); }
+  else for (let i = 0; i < -d; i++) kids[a].remove();
+  for (let i = a + Math.max(0, d), o = a + Math.max(0, -d); o < oldEnd; i++, o++) if (lines[i] !== prev[o]) kids[i].replaceWith(line(lines[i]));
   return lines;
 }
 // 색칠 HTML(<span class="tk-…"> 만 씀)을 줄별 HTML 로 나눈다: 여러 줄에 걸친 span 은 줄 끝에서 닫고 다음 줄에서 다시 연다
@@ -1080,14 +1087,18 @@ function updatePreview() {
   previewTimer = setTimeout(() => {
     try {
       if (t.mode === 'table') pv.replaceChildren(renderCSV(t));
-      else if (t.kind === 'md') renderMarkdownInto(pv, t);
+      else if (t.kind === 'md') return renderMarkdownInto(pv, t, () => previewDone(t, pv));   // 워커가 변환하면 그 뒤에 마무리
       else if (t.mode === 'tree') pv.replaceChildren(renderObjTree(t));
     } catch (e) { pv.replaceChildren(el('pre', { className: 'tree', textContent: e.message, style: 'color:var(--err)' })); }
-    if (t.mode === 'split' && t.kind === 'md') { pv._anchors = pv.firstElementChild?._md?.anchors || null; }
-    if (pendingPvScroll != null) { pv.scrollTop = pendingPvScroll; pendingPvScroll = null; }   // 외부 변경으로 다시 그려도 보던 위치 유지
-    else if (t.mode === 'split' && t.kind === 'md' && pv._sync) pv._sync.follow();           // 편집 중인 곳이 미리보기에서 보이게
-    if (fb.open) runFileFind(false);   // 미리보기가 다시 그려지면 표시도 다시
+    previewDone(t, pv);
   }, t.mode === 'split' ? 120 : 0);
+}
+function previewDone(t, pv) {
+  if (t.mode === 'split' && t.kind === 'md') { pv._anchors = pv.firstElementChild?._md?.anchors || null; }
+  if (!pv.isConnected || cur() !== t) return;   // 그사이 다른 탭으로 갔으면 스크롤·찾기 표시는 건드리지 않는다
+  if (pendingPvScroll != null) { pv.scrollTop = pendingPvScroll; pendingPvScroll = null; }   // 외부 변경으로 다시 그려도 보던 위치 유지
+  else if (t.mode === 'split' && t.kind === 'md' && pv._sync) pv._sync.follow();           // 편집 중인 곳이 미리보기에서 보이게
+  if (fb.open) runFileFind(false);   // 미리보기가 다시 그려지면 표시도 다시
 }
 
 // ───────── Markdown 뷰 ─────────
@@ -1108,47 +1119,104 @@ function mdSanitize(html) {
   tpl.content.querySelectorAll('[class]').forEach((n) => { const keep = [...n.classList].filter((c) => /^(language-|lang-)/.test(c)); if (keep.length) n.className = keep.join(' '); else n.removeAttribute('class'); });
   return tpl.innerHTML;
 }
-// 미리보기를 블록(최상위 토큰) 단위로 다시 그린다: 앞뒤로 원문이 같은 블록은 이전 DOM 을 그대로 두고 바뀐 가운데 블록만 변환·정화·후처리한다.
-// (큰 문서에서 한 글자마다 문서 전체를 marked → DOMPurify → 후처리 → 레이아웃 하느라 입력이 멈췄다.)
-// 참조 링크 정의([x]: url)가 바뀌면 다른 블록의 링크도 달라지므로 전체를 다시 그린다.
-function renderMarkdownInto(pv, t) {
-  const breaks = settings.mdBreaks !== false;
-  marked.setOptions({ gfm: true, breaks });
-  const toks = marked.lexer(t.content), links = JSON.stringify(toks.links || {}), key = `${t.path}|${breaks}`;
-  const blocks = []; let line = 0;   // { raw, tok, line(원문 시작 줄) }
-  for (const tk of toks) { if (tk.type !== 'space') blocks.push({ raw: tk.raw, tok: tk, line }); line += tk.raw.split('\n').length - 1; }
-  let root = pv.firstElementChild, st = root?._md;
-  const full = !st || st.key !== key || st.links !== links || !root.isConnected || root.parentNode !== pv || pv.childElementCount !== 1;
-  const prev = full ? [] : st.blocks;
-  let a = 0; while (a < prev.length && a < blocks.length && prev[a].raw === blocks[a].raw) a++;
-  let b = 0; while (b < prev.length - a && b < blocks.length - a && prev[prev.length - 1 - b].raw === blocks[blocks.length - 1 - b].raw) b++;
-  const atts = [], fresh = [];
-  for (let i = a; i < blocks.length - b; i++) {
-    const box = el('div');
-    try { box.innerHTML = mdSanitize(marked.parser(Object.assign([blocks[i].tok], { links: toks.links || {} }))); } catch { box.textContent = blocks[i].raw; }
-    mdPost(box, t, atts); fresh.push([...box.childNodes]);
+// ───────── 마크다운 미리보기: 입력 중에도 화면이 멈추지 않게 ─────────
+// 문서 전체를 토큰으로 나누고 HTML 로 바꾸는 일은 워커(md-worker.js)가 한다. 화면은 워커가 돌려준 '바뀐 블록'의 HTML 만
+// 정화·후처리하고, 기존 DOM 과 비교해 실제로 달라진 노드만 고친다 (목록 하나가 길어도 바뀐 항목만, 이미지는 그대로).
+// 처음 그릴 때(탭을 열 때)는 빈 화면이 보이지 않게 직접 전부 그리고, 그 결과를 워커에도 알려 다음부터 비교 기준으로 쓰게 한다.
+let mdWorker = null, mdSeq = 0;
+const mdJobs = new Map();   // seq → { pv, t, key, done }
+function mdWorkerGet() {
+  if (mdWorker === null) {
+    try {
+      mdWorker = new Worker('md-worker.js');
+      mdWorker.onmessage = (e) => mdApply(e.data);
+      mdWorker.onerror = () => { mdWorker = false; const jobs = [...mdJobs.values()]; mdJobs.clear(); for (const j of jobs) { mdRenderFull(j.pv, j.t); j.done(); } };   // 워커를 못 쓰면 예전처럼 화면에서
+    } catch { mdWorker = false; }
   }
-  if (full) {
-    const old = root; root = el('div', { className: 'md' }); root.append(...fresh.flat());
-    if (old) reuseImgs(old, root);
-    pv.replaceChildren(root);
-  } else {
-    const gone = prev.slice(a, prev.length - b).flatMap((x) => x.nodes), ref = prev[prev.length - b]?.nodes.find((n) => n.parentNode === root) || null;
-    if (gone.length && fresh.length) { const tmp = el('div'); tmp.append(...fresh.flat()); const old = el('div'); old.append(...gone); reuseImgs(old, tmp); fresh.splice(0, fresh.length, ...splitBack(fresh, tmp)); }
-    else for (const n of gone) n.remove();
-    const frag = document.createDocumentFragment(); frag.append(...fresh.flat()); root.insertBefore(frag, ref);
+  return mdWorker || null;
+}
+const mdKey = (t) => `${t.path}|${settings.mdBreaks !== false}`;
+function mdState(pv, key) { const root = pv.firstElementChild, st = root?._md; return st && st.key === key && root.parentNode === pv && pv.childElementCount === 1 ? st : null; }
+function renderMarkdownInto(pv, t, done = () => {}) {
+  const key = mdKey(t), st = mdState(pv, key), w = mdWorkerGet();
+  if (!w || !st) { mdRenderFull(pv, t); return done(); }
+  for (const [s, j] of mdJobs) if (j.pv === pv) { mdJobs.delete(s); }   // 아직 안 온 이전 요청은 버린다 (최신 것만 반영)
+  const seq = ++mdSeq; mdJobs.set(seq, { pv, t, key, done });
+  w.postMessage({ seq, key, base: st.seq, text: t.content, breaks: settings.mdBreaks !== false });
+}
+// 화면에서 직접 전부 그린다 (처음 / 워커 없음). 워커에는 같은 원문을 알려 다음 비교의 기준으로 삼게 한다
+function mdRenderFull(pv, t) {
+  const breaks = settings.mdBreaks !== false; marked.setOptions({ gfm: true, breaks });
+  const toks = marked.lexer(t.content), html = [], lines = [], raws = []; let line = 0;
+  for (const tk of toks) {
+    if (tk.type !== 'space') { lines.push(line); raws.push(tk.raw); try { html.push(marked.parser(Object.assign([tk], { links: toks.links || {} }))); } catch { html.push(null); } }
+    line += tk.raw.split('\n').length - 1;
   }
-  const nb = blocks.map((x, i) => ({ raw: x.raw, line: x.line, nodes: i < a ? prev[i].nodes : i >= blocks.length - b ? prev[prev.length - (blocks.length - i)].nodes : fresh[i - a] }));
-  // 분할 보기 스크롤 동기화용: 블록의 첫 요소 ↔ 원문 시작 줄
-  const anchors = []; for (const x of nb) { const e = x.nodes.find((n) => n.nodeType === 1); if (e) anchors.push({ e, line: x.line }); }
-  root._md = { key, links, blocks: nb, anchors };
+  const seq = ++mdSeq, key = mdKey(t), old = pv.firstElementChild, root = el('div', { className: 'md' }), atts = [];
+  const blocks = html.map((h, i) => ({ line: lines[i], nodes: mdBlockNodes(h, t, atts, raws[i]) }));
+  for (const b of blocks) root.append(...b.nodes);
+  if (old) reuseImgs(old, root);
+  pv.replaceChildren(root); mdFinish(root, key, seq, blocks);
   if (atts.length) fillAttSizes(atts);
+  if (mdWorker) mdWorker.postMessage({ seq, key, base: 0, text: t.content, breaks, prime: true });
 }
-// reuseImgs 로 노드를 옮겨 쓴 뒤에도 블록별 노드 목록을 맞춘다 (img 가 바뀌어도 블록의 최상위 노드는 그대로라 순서대로 다시 나눈다)
-function splitBack(groups, box) {
-  const kids = [...box.childNodes]; let k = 0;
-  return groups.map((g) => g.map(() => kids[k++]));
+function mdBlockNodes(h, t, atts, raw = '') {   // 워커/화면이 만든 블록 HTML → 정화·후처리한 노드들
+  const box = el('div');
+  if (h == null) box.textContent = raw; else { box.innerHTML = mdSanitize(h); mdPost(box, t, atts); }
+  return [...box.childNodes];
 }
+function mdFinish(root, key, seq, blocks) {   // 블록 목록·스크롤 동기화용 위치(블록의 첫 요소 ↔ 원문 시작 줄)를 기억
+  const anchors = []; for (const b of blocks) { const e = b.nodes.find((n) => n.nodeType === 1); if (e) anchors.push({ e, line: b.line }); }
+  root._md = { key, seq, blocks, anchors };
+}
+function mdApply(r) {
+  const j = mdJobs.get(r.seq); if (!j) return; mdJobs.delete(r.seq);
+  const { pv, t, key, done } = j;
+  try {
+    if (r.error) throw new Error(r.error);
+    const st = mdState(pv, key);
+    if (!r.base || !st || st.seq !== r.base) { mdRenderFull(pv, t); return done(); }   // 기준이 어긋났으면 (그사이 다시 그림 등) 전부
+    const root = pv.firstElementChild, prev = st.blocks, { a, b } = r, atts = [];
+    const fresh = r.html.map((h, i) => mdBlockNodes(h, t, atts, r.raws[i]));
+    if (atts.length) fillAttSizes(atts);   // 크기를 이미 알면 여기서 바로 채워진다 → 아래 비교에서 같은 노드로 남는다
+    const old = prev.slice(a, prev.length - b), kept = [];
+    if (old.length === fresh.length) { // 블록 수가 같으면 블록끼리 노드 단위로 비교해 달라진 곳만 고친다
+      for (let i = 0; i < old.length; i++) kept.push(mdMorphList(root, old[i].nodes, fresh[i], mdNextNode(prev, a + i + 1)));
+    } else {
+      const ref = mdNextNode(prev, prev.length - b), gone = old.flatMap((x) => x.nodes);
+      const tmp = el('div'); tmp.append(...fresh.flat()); const was = el('div'); was.append(...gone); reuseImgs(was, tmp);
+      const kids = [...tmp.childNodes]; let k = 0; for (const f of fresh) kept.push(f.map(() => kids[k++]));
+      const frag = document.createDocumentFragment(); frag.append(...kids); root.insertBefore(frag, ref);
+    }
+    const blocks = r.lines.map((line, i) => ({ line, nodes: i < a ? prev[i].nodes : i >= r.lines.length - b ? prev[prev.length - (r.lines.length - i)].nodes : kept[i - a] }));
+    mdFinish(root, key, r.seq, blocks);
+  } catch (e) { pv.replaceChildren(el('pre', { className: 'tree', textContent: e.message, style: 'color:var(--err)' })); }
+  done();
+}
+const mdNextNode = (blocks, i) => { for (; i < blocks.length; i++) { const n = blocks[i].nodes.find((x) => x.parentNode); if (n) return n; } return null; };
+// 노드 비교로 고치기: 같은 노드는 그대로 두고(이미지 다시 불러오지 않음), 태그가 같으면 속성·자식만 맞춘다
+function mdMorph(o, n) {
+  if (o.isEqualNode(n)) return o;
+  if (o.nodeType === 3 && n.nodeType === 3) { o.data = n.data; return o; }
+  if (o.nodeType !== 1 || o.nodeName !== n.nodeName || o.nodeName === 'IMG' || o.nodeName === 'INPUT') { o.replaceWith(n); return n; }
+  for (const at of [...o.attributes]) if (!n.hasAttribute(at.name)) o.removeAttribute(at.name);
+  for (const at of n.attributes) if (o.getAttribute(at.name) !== at.value) o.setAttribute(at.name, at.value);
+  o.onclick = n.onclick;   // 후처리가 단 클릭 동작(링크 열기·복사)
+  mdMorphKids(o, [...o.childNodes], [...n.childNodes], null);
+  return o;
+}
+function mdMorphKids(parent, o, n, ref) {   // o: parent 안의 기존 노드들(연속), n: 새 노드들 → 앞뒤로 같은 것은 두고 가운데만 비교/교체
+  let i = 0; while (i < o.length && i < n.length && o[i].isEqualNode(n[i])) i++;
+  let k = 0; while (k < o.length - i && k < n.length - i && o[o.length - 1 - k].isEqualNode(n[n.length - 1 - k])) k++;
+  const om = o.slice(i, o.length - k), nm = n.slice(i, n.length - k), out = [...o.slice(0, i)];
+  if (om.length === nm.length) out.push(...om.map((x, m) => mdMorph(x, nm[m])));
+  else {
+    const at = o[o.length - k] || ref; for (const x of om) x.remove();
+    for (const x of nm) parent.insertBefore(x, at); out.push(...nm);
+  }
+  out.push(...o.slice(o.length - k)); return out;
+}
+const mdMorphList = (root, o, n, ref) => mdMorphKids(root, o, n, ref);
 function renderMarkdown(t, htmlOverride) { // htmlOverride: 이미 변환/정화된 HTML 조각(스마트 편집의 블록)
   marked.setOptions({ gfm: true, breaks: settings.mdBreaks !== false });   // 문단 안의 줄바꿈을 그대로 줄바꿈으로 (설정에서 끄면 표준 마크다운처럼 한 줄로 이어 붙임)
   const html = htmlOverride ?? mdSanitize(marked.parse(t.content));
@@ -2486,7 +2554,7 @@ let gitTimer, gitSeq = 0;
 const gitWanted = () => state.view === 'git' || settings.gitMarks !== false;   // 트리 색 표시가 켜져 있으면 git 보기가 아니어도 상태를 읽는다
 // 파일 변경 이벤트로 부를 때는 서버 캐시(바뀐 repo 만 다시 읽음), 창으로 돌아올 때 등은 fresh (전부 다시)
 let gitFresh = false;
-const refreshGit = (fresh = false) => { if (!gitWanted()) return; gitFresh ||= fresh; clearTimeout(gitTimer); gitTimer = setTimeout(() => { const f = gitFresh; gitFresh = false; loadGit(f); }, 600); };
+const refreshGit = (fresh = false) => { if (!gitWanted()) return; gitFresh ||= fresh; clearTimeout(gitTimer); gitTimer = setTimeout(() => afterTyping(() => { const f = gitFresh; gitFresh = false; loadGit(f); }), 600); };
 // 트리 표시용: 변경된 파일(경로 → M/A/U) 과 변경이 들어 있는 폴더
 let gitMarks = { files: new Map(), dirs: new Map(), sig: '' };
 function computeGitMarks() {
@@ -5652,7 +5720,7 @@ async function loadRecent() {
   try { const r = await api('GET', 'recent-docs', { n: recentN() }); if (seq === recentSeq) recentList = r; } catch {}
   if (seq === recentSeq) drawRecent();
 }
-const loadRecentSoon = () => { clearTimeout(recentTimer); recentTimer = setTimeout(loadRecent, 400); };
+const loadRecentSoon = () => { clearTimeout(recentTimer); recentTimer = setTimeout(() => afterTyping(loadRecent), 400); };
 function drawRecent() {
   const box = $('#recent'); if (!box) return;
   const head = panelHead('recent', 'rc-head', '🕘 최신 문서', [], () => { drawRecent(); if (foldOpen('recent')) loadRecent(); });
