@@ -365,7 +365,7 @@ async function query(ref, sql, { limit = 1000, offset = 0, paginate = true, forc
       try { r = await exec(c, wrap(limit + 1, offset), limit); paged = true; }
       catch (e) { if (e.code === 'NO_DRIVER' || e.code === 'AUTH' || /취소|cancel|interrupt/i.test(e.message)) throw e; if (offset > 0) throw e; r = null; }   // 감싸기 실패 → 원본으로 재시도 (1쪽일 때만)
     }
-    if (!r) { if (offset > 0) throw err('이 쿼리는 페이징할 수 없습니다'); r = await exec(c, sql, limit); }
+    if (!r) { if (offset > 0) throw err('이 쿼리는 페이징할 수 없습니다'); r = await exec(c, stripTail(sql), limit); }   // 끝의 ; 는 떼고 보낸다 (Trino 는 ';' 가 있으면 mismatched input 오류)
   } catch (e) {
     const out = e.status ? e : err(String(e.message || e).replace(/^error: /i, ''), 400);
     if (!e.status && e.code !== 'NO_DRIVER') closeConn(c.id);

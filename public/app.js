@@ -3876,6 +3876,25 @@ function sqlCandidates(t, text, caret, manual, again) {
   for (const c of out) { const key = c.kind + c.label; if (seen.has(key) || !ok(c.label) || (c.label.toLowerCase() === f && c.kind !== 'col')) continue; seen.add(key); items.push(c); if (items.length >= 14) break; }
   return { items, frag };
 }
+function sqlStmtAt(text, pos) {   // ; 로 나뉜 여러 문장 중 커서가 있는 문장의 [start, end) — 문자열·"식별자"·$$..$$·주석 안의 ; 는 무시
+  const segs = []; let s = 0, has = false, i = 0; const n = text.length;
+  const cut = (e) => { segs.push({ s, e, has }); s = e + 1; has = false; };
+  while (i < n) {
+    const c = text[i], d = text[i + 1];
+    if (c === '-' && d === '-') { const j = text.indexOf('\n', i); i = j < 0 ? n : j; continue; }
+    if (c === '/' && d === '*') { const j = text.indexOf('*/', i + 2); i = j < 0 ? n : j + 2; continue; }
+    if (c === "'" || c === '"' || c === '`') { has = true; let j = i + 1; while (j < n) { if (text[j] === c) { if (text[j + 1] === c) { j += 2; continue; } break; } j++; } i = j + 1; continue; }
+    if (c === '$') { const m = /^\$([A-Za-z_][A-Za-z0-9_]*)?\$/.exec(text.slice(i, i + 64)); if (m && !/[A-Za-z0-9_]/.test(text[i - 1] || '')) { has = true; const j = text.indexOf(m[0], i + m[0].length); i = j < 0 ? n : j + m[0].length; continue; } }
+    if (c === ';') { cut(i); i++; continue; }
+    if (!/\s/.test(c)) has = true;
+    i++;
+  }
+  cut(n);
+  let k = segs.findIndex((g) => pos <= g.e);   // 세미콜론 바로 뒤의 커서는 그 앞 문장
+  if (k < 0) k = segs.length - 1;
+  if (!segs[k].has) { let j = k - 1; while (j >= 0 && !segs[j].has) j--; if (j < 0) { j = k + 1; while (j < segs.length && !segs[j].has) j++; } if (j < 0 || j >= segs.length) return null; k = j; }   // 빈 줄·주석 위면 앞 문장 (없으면 다음 문장)
+  return { start: segs[k].s, end: segs[k].e };
+}
 function caretXY(ta, pos) {   // textarea 안의 커서 위치(픽셀)를 거울 요소로 계산
   const d = document.createElement('div'), cs = getComputedStyle(ta);
   for (const p of ['fontFamily', 'fontSize', 'lineHeight', 'letterSpacing', 'tabSize', 'paddingTop', 'paddingLeft', 'paddingRight', 'paddingBottom', 'whiteSpace', 'boxSizing']) d.style[p] = cs[p];
@@ -3896,7 +3915,7 @@ function openSql(c, sql, run, meta, n) {   // n: 콘솔 번호를 지정해 다�
 }
 function sqlView(t) {
   if (t.dom) return t.dom;
-  const ta = el('textarea', { className: 'editor hlon', value: t.sql, spellcheck: false, placeholder: 'SELECT …   (⌘/Ctrl+Enter: 실행 · 선택한 부분만 실행 · Ctrl+Space: 자동완성)' });
+  const ta = el('textarea', { className: 'editor hlon', value: t.sql, spellcheck: false, placeholder: 'SELECT …   (⌘/Ctrl+Enter: 커서가 있는 문장 실행 — ; 로 구분 · 선택하면 선택한 부분만 · Ctrl+Space: 자동완성)' });
   const pre = el('pre', { className: 'hl', ariaHidden: 'true' });
   const paint = () => { pre.innerHTML = highlight('sql', ta.value) + '\n'; pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; };
   ta.onscroll = () => { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; closeAc(); };
@@ -3979,11 +3998,17 @@ function sqlView(t) {
     if (t.running || t.asking) return; closeAc();
     t.asking = true; try { return await runSql(page); } finally { t.asking = false; }   // 확인 창이 떠 있는 동안 다시 실행하지 않는다
   };
+  const flashSql = (a, b) => {   // 실행한 문장을 잠깐 선택해 보여 주고 커서를 되돌린다
+    const p0 = ta.selectionStart, p1 = ta.selectionEnd; while (a < b && /\s/.test(ta.value[a])) a++; while (b > a && /\s/.test(ta.value[b - 1])) b--;
+    ta.setSelectionRange(a, b); setTimeout(() => { if (ta.selectionStart === a && ta.selectionEnd === b) ta.setSelectionRange(p0, p1); }, 450);
+  };
   const runSql = async (page) => {
     if (pend().size && !await uiConfirm('적용하지 않은 셀 변경이 있습니다. 버리고 계속할까요?', { ok: '버리고 계속', danger: true })) return;
     let sql;
     if (page === undefined) {
-      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd); sql = (sel.trim() ? sel : ta.value).trim(); page = 0;
+      const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd), at = sel.trim() ? null : sqlStmtAt(ta.value, ta.selectionStart);   // 선택이 없으면 커서가 있는 문장만
+      sql = (sel.trim() ? sel : at ? ta.value.slice(at.start, at.end) : '').trim(); page = 0;
+      if (at && sql) flashSql(at.start, at.end);
       t.sql = ta.value; consPut(t);
       if (!sql) return;
       if (!t.readOnly && !READ_SQL.test(sql) && !await uiConfirm('데이터를 변경할 수 있는 쿼리입니다. 실행할까요?\n\n' + sql.slice(0, 300), { ok: '실행', danger: true })) return;
