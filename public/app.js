@@ -3893,7 +3893,7 @@ function sqlStmtAt(text, pos) {   // ; 로 나뉜 여러 문장 중 커서가 �
   let k = segs.findIndex((g) => pos <= g.e);   // 세미콜론 바로 뒤의 커서는 그 앞 문장
   if (k < 0) k = segs.length - 1;
   if (!segs[k].has) { let j = k - 1; while (j >= 0 && !segs[j].has) j--; if (j < 0) { j = k + 1; while (j < segs.length && !segs[j].has) j++; } if (j < 0 || j >= segs.length) return null; k = j; }   // 빈 줄·주석 위면 앞 문장 (없으면 다음 문장)
-  return { start: segs[k].s, end: segs[k].e };
+  return { start: segs[k].s, end: segs[k].e, n: segs.filter((g) => g.has).length };   // n: 내용이 있는 문장 수
 }
 function caretXY(ta, pos) {   // textarea 안의 커서 위치(픽셀)를 거울 요소로 계산
   const d = document.createElement('div'), cs = getComputedStyle(ta);
@@ -3918,8 +3918,44 @@ function sqlView(t) {
   const ta = el('textarea', { className: 'editor hlon', value: t.sql, spellcheck: false, placeholder: 'SELECT …   (⌘/Ctrl+Enter: 커서가 있는 문장 실행 — ; 로 구분 · 선택하면 선택한 부분만 · Ctrl+Space: 자동완성)' });
   const pre = el('pre', { className: 'hl', ariaHidden: 'true' });
   const paint = () => { pre.innerHTML = highlight('sql', ta.value) + '\n'; pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; };
-  ta.onscroll = () => { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; closeAc(); };
-  const edwrap = el('div', { className: 'sq-edwrap' }, el('div', { className: 'ed' }, pre, ta));
+  // ── 문장 블록 표시 (글자 뒤 레이어): 커서가 있는 문장(여러 문장일 때 옅게) · 실행 중/끝난 문장(진하게).
+  //    선택 영역으로 보여 주지 않는다 — 실행 직후 이어 치던 글자가 선택된 문장 전체를 덮어써 SQL 이 지워졌다
+  const mk = el('pre', { className: 'mk', ariaHidden: 'true' });
+  let mark = null, cur = null, markTimer = 0, prevVal = ta.value, mkKey = '';   // mark/cur: { a, b, kind: run|ok|err|cur }
+  const trimRange = (a, b) => { const v = ta.value; while (a < b && /\s/.test(v[a])) a++; while (b > a && /\s/.test(v[b - 1])) b--; return a < b ? { a, b } : null; };
+  const paintMk = () => {
+    const m = mark || cur, v = ta.value, key = m ? `${m.a}:${m.b}:${m.kind}:${v.length}` : '';
+    if (key !== mkKey || (m && mk.textContent.length !== v.length + 1)) {
+      mkKey = key;
+      if (!m) mk.textContent = '';
+      else {
+        const ls = m.a > 0 ? v.lastIndexOf('\n', m.a - 1) + 1 : 0, nl = v.indexOf('\n', m.b), le = nl < 0 ? v.length : nl + 1;   // 문장이 걸친 줄 전체를 블록으로
+        mk.innerHTML = escHtml(v.slice(0, ls)) + `<span class="blk ${m.kind}">` + escHtml(v.slice(ls, m.a)) + '<mark>' + escHtml(v.slice(m.a, m.b)) + '</mark>' + escHtml(v.slice(m.b, le)) + '</span>' + escHtml(v.slice(le)) + '\n';
+      }
+    }
+    mk.scrollTop = ta.scrollTop; mk.scrollLeft = ta.scrollLeft;
+  };
+  const curUpd = () => {   // 커서가 있는 문장 — 문장이 둘 이상이고 선택이 없을 때만
+    let c = null;
+    if (!mark && document.activeElement === ta && ta.selectionStart === ta.selectionEnd) { const at = sqlStmtAt(ta.value, ta.selectionStart); const r = at && at.n > 1 && trimRange(at.start, at.end); if (r) c = { ...r, kind: 'cur' }; }
+    cur = c; paintMk();
+  };
+  const setMark = (m, ms) => { clearTimeout(markTimer); mark = m; if (m && ms) markTimer = setTimeout(() => { mark = null; curUpd(); }, ms); if (!m) curUpd(); else paintMk(); };
+  const shiftMark = (m, old, v) => {   // 편집에 맞춰 블록 위치를 옮긴다 — 블록 앞 편집은 밀고, 뒤는 그대로, 블록 안 편집은 (실행 중이 아니면) 지운다
+    if (!m) return m;
+    const L = Math.min(old.length, v.length); let p = 0; while (p < L && old[p] === v[p]) p++;
+    let s = 0; while (s < L - p && old[old.length - 1 - s] === v[v.length - 1 - s]) s++;
+    const d = v.length - old.length;
+    if (old.length - s <= m.a) return { ...m, a: m.a + d, b: m.b + d };
+    if (p >= m.b) return m;
+    return m.kind === 'run' ? { ...m, b: Math.max(m.a, m.b + d) } : null;
+  };
+  const lineOf = (pos) => { let n = 1; for (let i = ta.value.indexOf('\n'); i >= 0 && i < pos; i = ta.value.indexOf('\n', i + 1)) n++; return n; };
+  ta.onscroll = () => { pre.scrollTop = mk.scrollTop = ta.scrollTop; pre.scrollLeft = mk.scrollLeft = ta.scrollLeft; closeAc(); };
+  const onSelChange = () => { if (!box.isConnected) return; if (document.activeElement === ta) curUpd(); };
+  document.addEventListener('selectionchange', onSelChange);
+  ta.addEventListener('focus', curUpd); ta.addEventListener('blur', () => { cur = null; paintMk(); });
+  const edwrap = el('div', { className: 'sq-edwrap' }, el('div', { className: 'ed' }, mk, pre, ta));
   const out = el('div', { className: 'sq-res' }), st = el('span', { className: 'st' });
   const go = el('button', { className: 'go', textContent: '▶ 실행', title: '실행 (⌘/Ctrl+Enter)' }), stop = el('button', { textContent: '■ 취소', hidden: true });
   const lim = el('select', { title: '한 쪽에 가져올 행 수 (SELECT 에 자동으로 LIMIT/OFFSET 적용)' }, ...[50, 100, 500, 1000, 5000, 20000].map((n) => el('option', { value: n, textContent: n.toLocaleString() + '행/쪽' }))); lim.value = String(t.limit); lim.onchange = () => { t.limit = Number(lim.value); store.set('sqlLimit', t.limit); };
@@ -3998,30 +4034,31 @@ function sqlView(t) {
     if (t.running || t.asking) return; closeAc();
     t.asking = true; try { return await runSql(page); } finally { t.asking = false; }   // 확인 창이 떠 있는 동안 다시 실행하지 않는다
   };
-  const flashSql = (a, b) => {   // 실행한 문장을 잠깐 선택해 보여 주고 커서를 되돌린다
-    const p0 = ta.selectionStart, p1 = ta.selectionEnd; while (a < b && /\s/.test(ta.value[a])) a++; while (b > a && /\s/.test(ta.value[b - 1])) b--;
-    ta.setSelectionRange(a, b); setTimeout(() => { if (ta.selectionStart === a && ta.selectionEnd === b) ta.setSelectionRange(p0, p1); }, 450);
-  };
   const runSql = async (page) => {
     if (pend().size && !await uiConfirm('적용하지 않은 셀 변경이 있습니다. 버리고 계속할까요?', { ok: '버리고 계속', danger: true })) return;
-    let sql;
+    let sql, where = '';
     if (page === undefined) {
       const sel = ta.value.slice(ta.selectionStart, ta.selectionEnd), at = sel.trim() ? null : sqlStmtAt(ta.value, ta.selectionStart);   // 선택이 없으면 커서가 있는 문장만
-      sql = (sel.trim() ? sel : at ? ta.value.slice(at.start, at.end) : '').trim(); page = 0;
-      if (at && sql) flashSql(at.start, at.end);
+      const r = sel.trim() ? trimRange(ta.selectionStart, ta.selectionEnd) : at ? trimRange(at.start, at.end) : null;
+      sql = r ? ta.value.slice(r.a, r.b) : ''; page = 0;
       t.sql = ta.value; consPut(t);
       if (!sql) return;
-      if (!t.readOnly && !READ_SQL.test(sql) && !await uiConfirm('데이터를 변경할 수 있는 쿼리입니다. 실행할까요?\n\n' + sql.slice(0, 300), { ok: '실행', danger: true })) return;
+      setMark({ ...r, kind: 'run' });   // 확인 창이 뜨면 무엇을 실행할지 블록으로 보인다
+      const l0 = lineOf(r.a), l1 = lineOf(r.b); where = l0 === l1 ? `${l0}행` : `${l0}–${l1}행`;
+      if (!t.readOnly && !READ_SQL.test(sql) && !await uiConfirm('데이터를 변경할 수 있는 쿼리입니다. 실행할까요?\n\n' + sql.slice(0, 300), { ok: '실행', danger: true })) { setMark(null); return; }
       t.total = null;
     } else sql = t.lastSql;
-    t.running = true; t.lastSql = sql; paintBtns(); st.className = 'st'; st.textContent = '실행 중…';
+    t.running = true; t.lastSql = sql; paintBtns(); st.className = 'st'; st.textContent = where ? `실행 중… (편집기 ${where})` : '실행 중…';
+    const done = (ok) => { if (mark && mark.kind === 'run') setMark({ ...mark, kind: ok ? 'ok' : 'err' }, ok ? 1500 : 5000); };
     try {
       if (t.meta && !t.pk && !t.readOnly) { try { t.pk = (await api('GET', 'db/keys', { id: t.connId, schema: t.meta.schema, table: t.meta.table })).pk; } catch { t.pk = []; } }
       const r = await api('POST', 'db/query', {}, { id: t.connId, sql, limit: t.limit, offset: page * t.limit }); t.page = page; show(r);
-      st.className = 'st ok'; st.textContent = r.columns.length ? `${r.rows.length ? `${(r.offset + 1).toLocaleString()}–${(r.offset + r.rows.length).toLocaleString()}행` : '0행'}${r.hasMore && !r.paged ? ' (잘림 · 페이징 불가)' : ''} · ${r.ms}ms` : `완료 · ${r.ms}ms`;
+      done(true);
+      st.className = 'st ok'; st.textContent = (where ? `편집기 ${where} · ` : '') + (r.columns.length ? `${r.rows.length ? `${(r.offset + 1).toLocaleString()}–${(r.offset + r.rows.length).toLocaleString()}행` : '0행'}${r.hasMore && !r.paged ? ' (잘림 · 페이징 불가)' : ''} · ${r.ms}ms` : `완료 · ${r.ms}ms`);
       if (t.meta && !t.readOnly && t.pk && !t.pk.length) { hint.hidden = false; hint.textContent = 'PK 가 없어 편집할 수 없습니다'; }
     } catch (e) {
-      st.className = 'st err'; st.textContent = '오류'; out.replaceChildren(el('div', { className: 'msg err', textContent: e.message })); t.res = null; paintEdits();
+      done(false);
+      st.className = 'st err'; st.textContent = where ? `오류 (편집기 ${where})` : '오류'; out.replaceChildren(el('div', { className: 'msg err', textContent: e.message })); t.res = null; paintEdits();
       if (e.code === 'NO_DRIVER') { const c = dbUi.conns.find((x) => x.id === t.connId); if (c) { const b = el('button', { textContent: '드라이버 설치 후 다시 실행' }); b.onclick = async () => { b.disabled = true; b.textContent = '설치 중…'; try { await api('POST', 'db/driver', {}, { kind: c.kind }); loadDb(); t.running = false; t.run(); } catch (er) { toast(er.message); b.disabled = false; } }; out.append(b); } }
     }
     t.running = false; paintBtns();
@@ -4060,7 +4097,7 @@ function sqlView(t) {
     hist.onclick = (ev) => ev.stopPropagation(); box.append(hist); q.focus(); loadHist('');
   };
 
-  ta.addEventListener('input', () => { t.sql = ta.value; consPut(t); paint(); if (document.activeElement === ta) acShow(false); });
+  ta.addEventListener('input', () => { t.sql = ta.value; consPut(t); paint(); mark = shiftMark(mark, prevVal, ta.value); prevVal = ta.value; if (!mark) clearTimeout(markTimer); curUpd(); if (document.activeElement === ta) acShow(false); });
   ta.addEventListener('blur', () => setTimeout(closeAc, 120)); keepLeftOnMultiSel(ta);
   ta.addEventListener('click', closeAc);
   ta.addEventListener('keydown', (e) => {

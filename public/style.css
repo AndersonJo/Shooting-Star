@@ -471,7 +471,7 @@ table.csv tr:hover td { background: var(--accent-bg); }
 /* 편집기: 색칠 레이어(pre) 위에 투명 글자의 textarea 를 겹친다. 두 요소의 폰트/패딩/줄바꿈이 동일해야 한다. */
 .ed { position: relative; height: 100%; }
 .ed > .cm-editor { position: absolute; inset: 0; }   /* 편집기 (CodeMirror, cm-editor.js) */
-.ed pre.hl, .ed pre.fm, .ed textarea.editor, .ed .ln pre { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; padding: 12px 16px; border: 0; font: 13px/1.55 var(--mono); tab-size: 2; letter-spacing: 0; white-space: pre; word-break: normal; overflow: scroll; }
+.ed pre.hl, .ed pre.fm, .ed pre.mk, .ed textarea.editor, .ed .ln pre { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; padding: 12px 16px; border: 0; font: 13px/1.55 var(--mono); tab-size: 2; letter-spacing: 0; white-space: pre; word-break: normal; overflow: scroll; }
 .ed pre.hl.wrap, .ed pre.fm.wrap, .ed textarea.editor.wrap, .ed .ln pre.wrap { white-space: pre-wrap; word-break: break-word; }
 .ed { background: var(--bg); }
 .ed pre.hl { pointer-events: none; color: var(--fg); background: transparent; }
@@ -582,7 +582,7 @@ table.csv tr:hover td { background: var(--accent-bg); }
 .mv-foot { padding: 4px 10px; border-top: 1px solid var(--bd); font: 11px var(--mono); color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* 편집기 글자 배율 (색칠 레이어와 입력창은 반드시 같은 크기) */
-.ed pre.hl, .ed pre.fm, .ed textarea.editor, .ed .ln, .ed .ln pre { font-size: calc(13px * var(--cz)); }
+.ed pre.hl, .ed pre.fm, .ed pre.mk, .ed textarea.editor, .ed .ln, .ed .ln pre { font-size: calc(13px * var(--cz)); }
 
 /* 폴더 선택기: 경로 조각 클릭 */
 .pseg { cursor: pointer; border-radius: 3px; padding: 0 1px; }
@@ -1160,6 +1160,18 @@ body.row-resizing, body.row-resizing * { cursor: row-resize !important; user-sel
 .sq-bar .sp { flex: 1; }
 .sq-bar .st { color: var(--fg2); font-family: var(--mono); }
 .sq-bar .st.err { color: var(--err); } .sq-bar .st.ok { color: var(--ok); }
+/* SQL 문장 블록: 커서가 있는 문장(옅게) · 실행 중(펄스) · 성공/오류 (글자 뒤 레이어, 줄 전체) */
+.ed pre.mk { pointer-events: none; color: transparent; background: transparent; overflow: hidden; }
+.ed pre.mk mark { background: transparent; color: transparent; border-radius: 2px; }
+.ed pre.mk .blk { display: block; width: max-content; min-width: 100%; margin-left: -10px; padding-left: 8px; border-left: 2px solid transparent; border-radius: 0 3px 3px 0; }
+.ed pre.mk .blk.cur { background: color-mix(in srgb, var(--accent) 5%, transparent); border-left-color: color-mix(in srgb, var(--accent) 40%, transparent); }
+.ed pre.mk .blk.run { background: color-mix(in srgb, var(--accent) 10%, transparent); border-left-color: var(--accent); animation: sq-run 1.1s ease-in-out infinite; }
+.ed pre.mk .blk.run mark { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.ed pre.mk .blk.ok { background: color-mix(in srgb, var(--ok) 10%, transparent); border-left-color: var(--ok); }
+.ed pre.mk .blk.ok mark { background: color-mix(in srgb, var(--ok) 14%, transparent); }
+.ed pre.mk .blk.err { background: color-mix(in srgb, var(--err) 10%, transparent); border-left-color: var(--err); }
+.ed pre.mk .blk.err mark { background: color-mix(in srgb, var(--err) 14%, transparent); }
+@keyframes sq-run { 50% { background: color-mix(in srgb, var(--accent) 20%, transparent); } }
 .sq-res { flex: 1; min-height: 0; overflow: auto; }
 .sq-res .msg { padding: 14px 16px; color: var(--fg2); font-size: 13px; white-space: pre-wrap; word-break: break-word; }
 .sq-res .msg.err { color: var(--err); font-family: var(--mono); font-size: 12.5px; }
