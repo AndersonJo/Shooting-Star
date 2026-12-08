@@ -316,6 +316,14 @@ function dirGallery(p) {
 }
 $('#tree').addEventListener('keydown', (ev) => { // 키보드: ↑↓ 이동, → 펼치기, ← 접기, Enter 폴더 접기·펼치기/파일 열기, 글자 입력 = 이름 검색
   if (!ev.metaKey && !ev.ctrlKey && !ev.altKey && ((ev.key.length === 1 && ev.key !== ' ') || ev.key === 'Process')) { startTreeSearch(ev); return; }   // 한글(IME)은 'Process' 로 들어온다
+  if ((ev.metaKey || ev.ctrlKey) && ev.key === 'Backspace' && !ev.shiftKey && !ev.altKey && !ev.isComposing) {   // ⌘/Ctrl+⌫: 고른 파일·폴더 삭제 (확인 후)
+    const rows = [...document.querySelectorAll('#tree .row')], i = rows.findIndex((r) => r.dataset.path === state.selected), row = rows[i], p = row?.dataset.path;
+    if (!p || isMemo(p) || isExt(p) || isGal(p)) return;
+    ev.preventDefault();
+    const next = rows.slice(i + 1).find((r) => r.dataset.path !== p && !r.dataset.path.startsWith(p + '/')) || rows[i - 1];   // 지운 뒤 다음 줄을 고른다
+    deleteEntry(p, !!row.dataset.dir).then((ok) => { if (!ok) return; state.selected = next?.dataset.path || ''; renderTree(); $('#tree').focus({ preventScroll: true }); });
+    return;
+  }
   if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) return;
   const rows = [...document.querySelectorAll('#tree .row')]; if (!rows.length) return;
   let i = rows.findIndex((r) => r.dataset.path === state.selected); const row = rows[i], isDir = !!row?.dataset.dir, p = row?.dataset.path;
@@ -1473,7 +1481,7 @@ $('#tree').addEventListener('contextmenu', (ev) => {
     ['이름 변경…', () => renameEntry(p)],
     ['경로 복사', () => copy(p, '경로 복사됨')],
     ['절대경로 복사', () => copy(state.root + '/' + p, '절대경로 복사됨')],
-    ['삭제', () => deleteEntry(p, isDir), 'danger']);
+    ['삭제\t' + modKey() + '⌫', () => deleteEntry(p, isDir), 'danger']);
   showMenu(ev.clientX, ev.clientY, items);
 });
 // ───────── 암호화 문서 ─────────
@@ -1581,6 +1589,7 @@ async function deleteEntry(p, isDir) {
     await api('DELETE', 'file', { path: p });
     state.tabs.filter((t) => t.path === p || t.path.startsWith(p + '/')).forEach((t) => { t.content = t.orig; closeTab(t.path); });
     childrenCache.clear(); renderAll();
+    return true;
   } catch (e) { toast(e.message); }
 }
 $('#btn-new-file').onclick = () => createEntry(state.selected && !tabOf(state.selected) && state.expanded.has(state.selected) ? state.selected : dirOf(state.selected || ''), false);
