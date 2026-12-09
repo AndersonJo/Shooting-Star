@@ -78,6 +78,7 @@
     ['b', String.raw`\b(?:True|False|None|self|cls)\b`],
     ['kw', PY_KW],
     ['bi', PY_BI],
+    ['fc', String.raw`\b[A-Za-z_$][\w$]*(?=\s*\()`],
     ['n', NUM],
   ]);
 
@@ -88,6 +89,8 @@
     ['fn', String.raw`\b(?:function|class)\s+[A-Za-z_$][\w$]*`, (t) => { const n = t.trim().split(/\s+/); return span('kw', n[0]) + ' ' + span('fn', n[1]); }],
     ['b', String.raw`\b(?:true|false|null|undefined|this|NaN)\b`],
     ['kw', words('const let var function return if else for while do switch case break continue new delete typeof instanceof in of class extends super import export from default as async await yield try catch finally throw interface type enum implements public private protected readonly static void')],
+    ['fc', String.raw`\b[A-Za-z_$][\w$]*(?=\s*\()`],
+    ['ty', String.raw`\b[A-Z][a-z]\w*\b`],
     ['n', NUM],
   ]);
 
@@ -100,6 +103,9 @@
     ['b', String.raw`\b(?:true|false|null|this|super)\b`],
     ['kw', words('abstract assert boolean break byte case catch char class const continue default do double else enum extends final finally float for goto if implements import instanceof int interface long native new package private protected public return short static strictfp switch synchronized throw throws transient try var void volatile while record sealed permits yield')],
     ['bi', words('String Object Integer Long Double Boolean List Map Set Optional Exception RuntimeException System Override')],
+    ['a', String.raw`\b[A-Z][A-Z0-9_]{2,}\b`],
+    ['fc', String.raw`\b[A-Za-z_$][\w$]*(?=\s*\()`],
+    ['ty', String.raw`\b[A-Z]\w*\b`],
     ['n', NUM],
   ]);
 
@@ -174,15 +180,66 @@
   function mdLines(lines, a = 0, b = lines.length) { const role = mdFenceRoles(lines), out = []; for (let i = a; i < b; i++) out.push(mdLine(lines[i], role[i])); return out; }
   function markdown(text) { return mdLines(text.split('\n')).join('\n'); }
 
+
+  // ── C 계열 (C/C++/C#/Go/Kotlin/Rust/Swift/Scala/Dart/PHP …): 언어별 키워드만 다르고 규칙은 같다
+  function cLike(kw, extra = []) {
+    return compile([
+      ['c', String.raw`//[^\n]*|/\*[\s\S]*?\*/`],
+      ...extra,
+      ['s', String.raw`"""[\s\S]*?"""|r?"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n]){1,8}'` + '|`[^`]*`'],
+      ['d', String.raw`(?<![\w"'])[@#]!?\[?[A-Za-z_][\w.]*`],
+      ['b', String.raw`\b(?:true|false|null|nil|None|nullptr|NULL|this|self|Self|super|it)\b`],
+      ['kw', words(kw)],
+      ['a', String.raw`\b[A-Z][A-Z0-9_]{2,}\b`],
+      ['fc', String.raw`\b[A-Za-z_$][\w$]*!?(?=\s*[(<]\s*[\w&*"')])`],
+      ['ty', String.raw`\b[A-Z]\w*\b`],
+      ['n', NUM],
+    ]);
+  }
+  const C_KW = 'auto break case char const continue default do double else enum extern float for goto if inline int long register return short signed sizeof static struct switch typedef union unsigned void volatile while bool';
+  const CL = {
+    c: cLike(C_KW, [['d', String.raw`^\s*#\s*\w+[^\n]*`]]),
+    cpp: cLike(C_KW + ' class namespace template typename public private protected virtual override new delete using try catch throw operator friend constexpr noexcept nullptr auto final explicit mutable', [['d', String.raw`^\s*#\s*\w+[^\n]*`]]),
+    cs: cLike('abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch throw try typeof uint ulong unchecked unsafe ushort using var virtual void volatile while async await get set init record yield'),
+    go: cLike('break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var string int int64 int32 uint byte rune float64 float32 bool error any'),
+    kotlin: cLike('abstract annotation as break by catch class companion const constructor continue crossinline data do else enum external final finally for fun get if import in infix init inline inner interface internal is lateinit noinline object open operator out override package private protected public reified return sealed set super suspend tailrec throw try typealias val var vararg when where while'),
+    rust: cLike('as async await break const continue crate dyn else enum extern fn for if impl in let loop match mod move mut pub ref return static struct trait type unsafe use where while i8 i16 i32 i64 u8 u16 u32 u64 usize isize f32 f64 str bool char'),
+    swift: cLike('as associatedtype break case catch class continue default defer deinit do else enum extension fallthrough fileprivate for func guard if import in init inout internal is let open operator private protocol public repeat rethrows return static struct subscript switch throw throws try typealias var where while async await some any'),
+    scala: cLike('abstract case catch class def do else extends final finally for forSome if implicit import lazy match new object override package private protected return sealed throw trait try type val var while with yield given using enum then'),
+    dart: cLike('abstract as assert async await break case catch class const continue default do dynamic else enum export extends extension external factory final finally for get if implements import in is late library mixin new on operator part required rethrow return set static switch sync throw try typedef var void while with yield int double String bool'),
+    php: cLike('abstract and array as break callable case catch class clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile extends final finally fn for foreach function global goto if implements include instanceof insteadof interface isset list match namespace new or print private protected public readonly require return static switch throw trait try unset use var while yield', [['a', String.raw`\$\w+`]]),
+  };
+
+  // 언어 없는 코드 블록: 흔한 표지로 대강 추측 (모르면 null → 색 없음)
+  function guess(t) {
+    const h = t.slice(0, 3000);
+    if (/^\s*[{[]/.test(h) && /^\s*[{[][\s\S]*[}\]]\s*$/.test(t.slice(0, 20000))) { try { JSON.parse(t); return 'json'; } catch {} }
+    if (/^\s*(?:package\s+[\w.]+;|import\s+[\w.]+(?:\.\*)?;)|\bpublic\s+(?:static\s+)?(?:class|void|final)\b|System\.out\./m.test(h)) return 'java';
+    if (/^\s*(?:def\s+\w+\s*\(|from\s+[\w.]+\s+import\b|import\s+\w+\s*$|class\s+\w+(?:\([^)]*\))?:\s*$|if\s+__name__)|\bprint\(|\bself\./m.test(h)) return 'python';
+    if (/^\s*(?:package\s+\w+\s*$|func\s+\w*\s*\()/m.test(h) && /\bfunc\b/.test(h)) return 'go';
+    if (/^\s*(?:fun\s+\w|val\s+\w+\s*[:=])/m.test(h)) return 'kotlin';
+    if (/^\s*(?:fn\s+\w+|let\s+mut\s|use\s+\w+::|impl\b)/m.test(h)) return 'rust';
+    if (/^\s*#include\s*[<"]/m.test(h)) return /\b(?:std::|class|namespace|template)\b/.test(h) ? 'cpp' : 'c';
+    if (/^\s*(?:select|insert|update|delete|create|with|alter)\s/im.test(h) && /\b(?:from|into|table|set|where)\b/i.test(h)) return 'sql';
+    if (/^\s*(?:const|let|var|function|import|export)\s|=>|console\.log/m.test(h)) return 'js';
+    if (/^\s*(?:\$\s|#!\/|(?:sudo|cd|ls|git|npm|pip|brew|docker|curl|export|echo|kubectl|ssh)\s)/m.test(h)) return 'sh';
+    if (/^\s*[\w.-]+:\s+\S/m.test(h) && /^\s*[\w.-]+:\s*$|^\s*-\s+\S/m.test(h) && !/[;{}]\s*$/m.test(h)) return 'yaml';
+    return null;
+  }
+
   const LANGS = { java: (t) => lex(t, java), json: (t) => lex(t, json), yaml, python: (t) => lex(t, python), js: (t) => lex(t, js), sh: (t) => lex(t, sh), sql: (t) => lex(t, sql), toml: (t) => lex(t, toml), markdown };
+  for (const k in CL) LANGS[k] = (t) => lex(t, CL[k]);
   const EXT = { json: 'json', jsonc: 'json', jsonl: 'json', ndjson: 'json', geojson: 'json', yml: 'yaml', yaml: 'yaml', py: 'python', pyi: 'python', java: 'java',
     js: 'js', mjs: 'js', cjs: 'js', jsx: 'js', ts: 'js', tsx: 'js', sh: 'sh', bash: 'sh', zsh: 'sh', sql: 'sql', toml: 'toml', ini: 'toml', cfg: 'toml', conf: 'toml',
-    md: 'markdown', markdown: 'markdown', mdx: 'markdown' };
-  const ALIAS = { py: 'python', python3: 'python', yml: 'yaml', jsonc: 'json', javascript: 'js', typescript: 'js', ts: 'js', jsx: 'js', tsx: 'js', bash: 'sh', shell: 'sh', zsh: 'sh', console: 'sh', md: 'markdown', ini: 'toml' };
+    md: 'markdown', markdown: 'markdown', mdx: 'markdown',
+    c: 'c', h: 'c', cpp: 'cpp', cc: 'cpp', cxx: 'cpp', hpp: 'cpp', hh: 'cpp', cs: 'cs', go: 'go', kt: 'kotlin', kts: 'kotlin', rs: 'rust', swift: 'swift', scala: 'scala', sc: 'scala', dart: 'dart', php: 'php', gradle: 'kotlin' };
+  const ALIAS = { py: 'python', python3: 'python', yml: 'yaml', jsonc: 'json', javascript: 'js', typescript: 'js', ts: 'js', jsx: 'js', tsx: 'js', bash: 'sh', shell: 'sh', zsh: 'sh', console: 'sh', md: 'markdown', ini: 'toml',
+    'c++': 'cpp', cxx: 'cpp', h: 'c', hpp: 'cpp', csharp: 'cs', 'c#': 'cs', golang: 'go', kt: 'kotlin', kts: 'kotlin', rs: 'rust', groovy: 'java', gradle: 'kotlin', sh: 'sh', terminal: 'sh', jsonl: 'json', json5: 'json', mjs: 'js', node: 'js' };
 
   window.langOf = (path) => EXT[(path.match(/\.([^./]+)$/)?.[1] || '').toLowerCase()] || null;
   window.langByName = (name) => { const n = (name || '').toLowerCase(); return LANGS[n] ? n : ALIAS[n] || null; };
   window.highlight = (lang, text) => (LANGS[lang] ? LANGS[lang](text) : esc(text));
+  window.guessLang = guess;
   window.highlightMdLines = mdLines;
   window.highlightMdLine = mdLine;
   window.mdFenceRoles = mdFenceRoles;

@@ -1212,15 +1212,18 @@ function mdPost(doc, t, atts) {
       else a.onclick = (e) => { e.preventDefault(); openFile(key); };
     }
   });
-  doc.querySelectorAll('pre > code[class*=language-]').forEach((code) => {
-    const lang = langByName(code.className.match(/language-([\w+-]+)/)?.[1]);
-    if (lang && code.textContent.length < 100000) code.innerHTML = highlight(lang, code.textContent);
+  doc.querySelectorAll('pre > code').forEach((code) => {   // 언어 표시가 없으면 내용으로 추측
+    const name = code.className.match(/language-([\w+#-]+)/)?.[1], body = code.textContent;
+    const lang = langByName(name) || (!name && body.length < 100000 ? guessLang(body) : null);
+    if (lang && body.length < 100000) code.innerHTML = highlight(lang, body);
+    if (name || lang) code.parentElement.dataset.lang = name || lang;
   });
   doc.querySelectorAll('pre').forEach((pre) => {
     const b = el('button', { className: 'cp', textContent: '복사' });
     b.onclick = () => copy(pre.querySelector('code')?.textContent ?? pre.textContent, '코드 복사됨');
     // 가로 스크롤해도 버튼이 따라 움직이지 않도록 스크롤 안 되는 래퍼에 붙인다
     const w = el('div', { className: 'pre-wrap' }); pre.replaceWith(w); w.append(pre, b);
+    if (pre.dataset.lang) w.append(el('span', { className: 'lang', textContent: pre.dataset.lang }));
   });
   // heading id (anchor 링크용). 문서 안의 모든 id 에 접두어를 붙인다 — '## status' 가 id="status" 가 되면
   // 앱의 #status(상태바)·#menu·#toast 등과 겹쳐 그 CSS 가 제목에 먹고, $('#menu') 같은 조회가 제목을 집어 버린다 (GitHub 의 user-content- 와 같은 방식)
