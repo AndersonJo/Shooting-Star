@@ -806,9 +806,10 @@ function searchRg(root, o, signal) {
     const args = ['--json', '--hidden', '--max-filesize', '1M', o.cs ? '-s' : '-i'];
     if (!o.regex) args.push('-F');
     if (o.word) args.push('-w');
-    for (const d of [...IGNORE, ...SEARCH_IGNORE]) args.push('-g', '!' + d);
     if (o.glob) for (const g of o.glob.split(',').map((x) => x.trim()).filter(Boolean)) args.push('-g', g);
     else for (const e of o.exts) args.push('-g', '*.' + e);
+    // 제외 폴더는 맨 뒤에: rg 는 뒤에 온 -g 가 이긴다 — 앞에 두면 `*` 같은 마스크가 `!.git` 을 덮어써 .git/logs 등이 결과에 섞인다
+    for (const d of [...IGNORE, ...SEARCH_IGNORE]) args.push('-g', '!' + d);
     args.push('-e', o.q, '--', ...(o.dirs.length ? o.dirs : ['.']));
     const child = spawn(RG, args, { cwd: root });
     const byPath = new Map(); let matches = 0, truncated = false, err = '', buf = '';

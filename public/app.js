@@ -338,7 +338,7 @@ $('#btn-collapse').onclick = () => { state.expanded.clear(); persistTabs(); rend
 
 // ───────── 트리 이름 검색 (speed search) ─────────
 // 트리에서 글자를 치면, 선택한 위치(폴더면 그 폴더, 파일이면 그 파일이 있는 폴더) 안의 하위 전체에서 이름이 일치하는 곳을
-// 트리 위에 하이라이트한다. ↓/↑(Ctrl+N/P) 로 다음/이전 일치로 이동(접힌 폴더는 자동으로 펼침), Enter 열기, Esc 취소.
+// 트리 위에 하이라이트한다 (그 안에 없으면 상위 폴더로 넓혀 찾는다). ↓/↑(Ctrl+N/P) 로 다음/이전 일치로 이동(접힌 폴더는 자동으로 펼침), Enter 열기, Esc 취소.
 const ts = { on: false, scope: '', anchor: '', files: [], hits: [], map: new Map(), idx: -1 };
 const dirOfSel = () => { const s = state.selected || ''; if (!s || isMemo(s) || isExt(s) || isGal(s)) return ''; const row = [...document.querySelectorAll('#tree .row')].find((r) => r.dataset.path === s); return row?.dataset.dir ? s : dirOf(s); };
 const treeCmp = (a, b) => {   // 트리에 보이는 순서 (같은 폴더 안에서는 폴더가 먼저)
@@ -350,36 +350,47 @@ const treeCmp = (a, b) => {   // 트리에 보이는 순서 (같은 폴더 안�
   }
   return x.length - y.length;
 };
+const tsScopeLabel = (scope, widened) => {
+  const sc = $('#tsearch .ts-scope');
+  sc.replaceChildren(el('bdi', { textContent: (scope ? scope + '/' : '전체') + ' ›' })); sc.classList.toggle('wide', !!widened);
+  sc.title = '검색 범위: ' + (scope || '작업 폴더 전체') + ' (하위 폴더 포함)' + (widened ? ` — ${ts.scope}/ 안에 일치가 없어 범위를 넓혔습니다` : '');
+};
 async function startTreeSearch(ev) {
   if (ts.on) return;
   const inp = $('#ts-input'), bar = $('#tsearch');
   ts.on = true; ts.scope = dirOfSel(); ts.anchor = state.selected || ''; ts.hits = []; ts.map = new Map(); ts.idx = -1;
-  $('.ts-scope', bar).replaceChildren(el('bdi', { textContent: (ts.scope ? ts.scope + '/' : '전체') + ' ›' })); $('.ts-scope', bar).title = '검색 범위: ' + (ts.scope || '작업 폴더 전체') + ' (하위 폴더 포함)';
+  tsScopeLabel(ts.scope);
   bar.hidden = false; inp.value = ''; inp.classList.remove('none'); $('.ts-count', bar).textContent = '';
   inp.focus();
   if (ev.key.length === 1) { ev.preventDefault(); inp.value = ev.key; }   // 한글은 입력창으로 포커스가 옮겨진 뒤 IME 가 이어서 입력한다
   try { ts.files = await api('GET', 'files'); } catch { ts.files = []; }
   runTreeSearch(inp.value);
 }
+function tsHitsIn(q, scope) {   // scope 폴더 하위 전체에서 이름이 q 와 일치하는 파일·폴더
+  const prefix = scope ? scope + '/' : '', cand = new Set(), dirs = new Set(), hits = [];
+  for (const f of ts.files) {
+    if (prefix && !f.startsWith(prefix)) continue;
+    cand.add(f);
+    for (let i = f.indexOf('/', prefix.length); i > 0; i = f.indexOf('/', i + 1)) dirs.add(f.slice(0, i));   // 폴더 이름도 검색 대상 (범위 폴더 자신은 제외)
+  }
+  for (const d of dirs) cand.add(d + '/');
+  for (const c of cand) {
+    const isDir = c.endsWith('/'), path = isDir ? c.slice(0, -1) : c, m = matchFile(q, path);
+    if (!m || m.tier > 3) continue;   // 이름에서 일치한 것만 (경로 일치는 제외)
+    const b0 = path.lastIndexOf('/') + 1;
+    hits.push({ p: path, dir: isDir, pos: m.pos.map((k) => k - b0) });
+  }
+  return hits.sort((a, b) => treeCmp(a.p, b.p));
+}
 function runTreeSearch(q) {
   if (!ts.on) return;
-  q = q.trim(); const prefix = ts.scope ? ts.scope + '/' : '', cand = new Set(), hits = [];
+  q = q.trim(); let hits = [], scope = ts.scope;
   if (q) {
-    const dirs = new Set();
-    for (const f of ts.files) {
-      if (prefix && !f.startsWith(prefix)) continue;
-      cand.add(f);
-      for (let i = f.indexOf('/', prefix.length); i > 0; i = f.indexOf('/', i + 1)) dirs.add(f.slice(0, i));   // 폴더 이름도 검색 대상 (범위 폴더 자신은 제외)
-    }
-    for (const d of dirs) cand.add(d + '/');
-    for (const c of cand) {
-      const isDir = c.endsWith('/'), path = isDir ? c.slice(0, -1) : c, m = matchFile(q, path);
-      if (!m || m.tier > 3) continue;   // 이름에서 일치한 것만 (경로 일치는 제외)
-      const b0 = path.lastIndexOf('/') + 1;
-      hits.push({ p: path, dir: isDir, pos: m.pos.map((k) => k - b0) });
-    }
-    hits.sort((a, b) => treeCmp(a.p, b.p));
+    // 선택한 폴더 안에 일치가 없으면 상위 폴더로 한 단계씩 넓혀 찾는다 (끝은 작업 폴더 전체) — 깊은 폴더를 고른 채 다른 곳의 이름을 쳐도 찾는다
+    for (;;) { hits = tsHitsIn(q, scope); if (hits.length || !scope) break; scope = dirOf(scope); }
+    if (!hits.length) scope = ts.scope;
   }
+  tsScopeLabel(scope, scope !== ts.scope);
   ts.hits = hits; ts.map = new Map(hits.map((h) => [h.p, h]));
   const first = hits.findIndex((h) => treeCmp(h.p, ts.anchor) >= 0);   // 시작한 위치 이후의 첫 일치부터
   tsGo(hits.length ? (first < 0 ? 0 : first) : -1);
