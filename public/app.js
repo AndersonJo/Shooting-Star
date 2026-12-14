@@ -2836,7 +2836,7 @@ function previewRange(pv, t, target) {
 function smartRange(doc, target) {
   const L = doc?._blockLines?.(); if (!L) return null;
   const ta = target.closest?.('.sb-ta');
-  if (ta) { const base = L[+ta.closest('.sb')?.dataset.i]; if (!base) return null; const r = taRange(ta); return { a: base.a + r.a - 1, b: base.a + r.b - 1, sel: r.sel }; }
+  if (ta) { const base = L[+ta.closest('.sb')?.dataset.i]; if (!base) return null; const r = taRange(ta), o = doc._subOff?.() || 0; return { a: base.a + o + r.a - 1, b: base.a + o + r.b - 1, sel: r.sel }; }
   const { nodes, sel } = selNodes(doc, target);
   const ix = nodes.map((n) => (n.nodeType === 1 ? n : n.parentElement)?.closest('.sb')).filter(Boolean).map((e) => +e.dataset.i).filter((i) => L[i]);
   if (!ix.length) return null;
@@ -5331,9 +5331,32 @@ function smartEditor(t) {
   const src = () => blocks.map((b) => b.raw).join('');
   const toContent = (s) => (eol === '\r\n' ? s.replace(/\n/g, '\r\n') : s);
   const hist = [src()]; let hpos = 0;
-  const tailOf = (raw) => raw.slice(raw.trimEnd().length);
+  const tailOf = (raw) => raw.slice(raw.trimEnd().length), nls = (x) => (x.match(/\n/g) || []).length;
+  // 목록은 블록 전체가 아니라 클릭한 항목만 편집한다. sub: 편집 중인 항목 { k: 몇 번째 항목, pre/post: 그 항목 앞뒤의 원문, body: 항목 원문, tail: 항목 뒤 줄바꿈, ind: 들여쓰기, shown: 입력창에 보이는 글 (들여쓰기를 뺀 것) }
+  let sub = null;
+  const LI_LINE = /^[ \t]*(?:[-*+]|\d+[.)])(?:[ \t]|$)/;
+  function listItems(b) { // 목록 블록의 항목별 원문 범위 (항목 줄 ~ 다음 항목 줄 앞). 항목 줄 수와 실제 항목 수가 다르면(코드 블록 안의 '- ' 등) null → 블록 전체 편집
+    if (!b || b.type !== 'list' || !b.tok) return null;
+    const starts = []; let pos = 0, fence = '';
+    for (const ln of b.raw.split('\n')) {
+      const f = /^\s*(`{3,}|~{3,})/.exec(ln);
+      if (f) { if (!fence) fence = f[1][0]; else if (f[1][0] === fence) fence = ''; }
+      else if (!fence && LI_LINE.test(ln)) starts.push(pos);
+      pos += ln.length + 1;
+    }
+    let n = 0; const walk = (x) => { if (x.type === 'list_item') n++; (x.items || x.tokens || []).forEach(walk); }; walk(b.tok);
+    if (n !== starts.length || n < 2) return null;
+    return starts.map((a, k) => ({ a, b: k + 1 < starts.length ? starts[k + 1] : b.raw.length }));
+  }
+  doc._subOff = () => (sub ? nls(sub.pre) : 0);   // 편집 중인 항목이 블록의 몇 번째 줄에서 시작하는지 (Git 히스토리의 줄 범위용)
   const rawFor = (i, value) => { // 편집한 텍스트 → 블록의 새 raw (끝 공백 정리, 원래의 줄바꿈 꼬리 유지)
-    const body = value.replace(/\s+$/, ''); if (!body.trim()) return '';
+    const body = value.replace(/\s+$/, '');
+    if (sub) {   // 항목 하나만 바꾸고 나머지 목록은 그대로
+      if (body === sub.shown && sub.ind === sub.ind0) return sub.pre + sub.body + sub.tail + sub.post;
+      if (!body.trim()) return sub.post ? sub.pre + sub.post : sub.pre.trim() ? sub.pre.replace(/\s+$/, '') + sub.tail : '';   // 비우면 그 항목만 삭제
+      return sub.pre + body.split('\n').map((l) => (l.trim() ? sub.ind + l : l)).join('\n') + sub.tail + sub.post;
+    }
+    if (!body.trim()) return '';
     const tail = tailOf(blocks[i].raw), next = blocks[i + 1];
     return body + tail + (!tail && next && next.type !== 'space' ? '\n\n' : '');
   };
@@ -5349,8 +5372,8 @@ function smartEditor(t) {
   }
   function commitEdit() { // 편집 중인 블록을 확정. 반환: { shift: 뒤쪽 블록 인덱스 이동량, last: 확정된 영역의 마지막 블록 인덱스 }
     if (editIdx < 0) return { shift: 0, last: -1 };
-    const i = editIdx, ta = doc.querySelector('.sb-ta'); editIdx = -1; if (!ta) return { shift: 0, last: i };
-    const raw = rawFor(i, ta.value), old = blocks[i];
+    const i = editIdx, ta = doc.querySelector('.sb-ta'); editIdx = -1; if (!ta) { sub = null; return { shift: 0, last: i }; }
+    const raw = rawFor(i, ta.value), old = blocks[i]; sub = null;
     if (raw === old.raw) return { shift: 0, last: i };
     if (!raw && old.fresh) { // 비어 있는 채로 만든 새 블록을 버리면 같이 추가했던 빈 줄도 정리
       const lo = blocks[i - 1]?.added ? 1 : 0, hi = blocks[i + 1]?.added ? 1 : 0;
@@ -5359,7 +5382,6 @@ function smartEditor(t) {
     const repl = raw ? lexFrag(raw) : [];
     blocks.splice(i, 1, ...repl); changed(); return { shift: repl.length - 1, last: i + repl.length - 1 };
   }
-  const nls = (x) => (x.match(/\n/g) || []).length;
   function insertBlockAfter(i, body) { // 블록 i 바로 뒤에 새 블록(들)을 넣고 첫 새 블록의 인덱스를 반환. 앞뒤 간격은 정확히 빈 줄 하나가 되게 맞춘다
     const ins = [], newBlocks = body ? lexFrag(body) : [{ type: 'paragraph', raw: '', tok: null, fresh: true }];
     const at = i < 0 ? 0 : i + 1, sp = (raw) => ({ type: 'space', raw, tok: null, added: !body });
@@ -5379,8 +5401,8 @@ function smartEditor(t) {
     ta.className = 'sb-ta' + (lvl(ta.value) ? ' h' + lvl(ta.value) : '') + (/^\s*(```|~~~)/.test(ta.value) ? ' code' : '') + (/^>/.test(ta.value) ? ' quote' : '');
   }
   const imgFiles = clipFiles;
-  function makeEditor(b) {
-    const ta = el('textarea', { className: 'sb-ta', value: b.raw.replace(/\s+$/, ''), spellcheck: false, rows: 1 });
+  function makeEditor(value) {
+    const ta = el('textarea', { className: 'sb-ta', value, spellcheck: false, rows: 1 });
     ta.oninput = () => { fit(ta); live(); };
     ta.onkeydown = (e) => onKey(e, ta);
     ta.onblur = () => setTimeout(() => { if (editIdx >= 0 && !doc.contains(document.activeElement)) { commitEdit(); render(); } }, 0);
@@ -5391,7 +5413,7 @@ function smartEditor(t) {
   }
   function blockEl(b, i) {
     const d = el('div', { className: 'sb' + (i === editIdx ? ' editing' : '') }); d.dataset.i = i;
-    if (i === editIdx) { d.append(makeEditor(b)); return d; }
+    if (i === editIdx && !sub) { d.append(makeEditor(b.raw.replace(/\s+$/, ''))); return d; }
     try { d.append(...renderMarkdown(t, mdSanitize(marked.parser([b.tok]))).childNodes); } catch { d.textContent = b.raw; }
     d.querySelectorAll('input[type=checkbox]').forEach((c, k) => { c.disabled = false; c.onchange = () => toggleTask(i, k); });
     return d;
@@ -5412,8 +5434,10 @@ function smartEditor(t) {
     doc.replaceChildren(...els, tail); pane.scrollTop = st;
     const ta = doc.querySelector('.sb-ta'); if (ta) fit(ta);
   }
-  function startEdit(i, where = 'end') {
-    const prev = editIdx, r = commitEdit(); if (prev >= 0 && i > prev) i += r.shift;
+  function startEdit(i, where = 'end', k = -1) { // k: 목록 블록이면 편집할 항목 번호 (-1 = 블록 전체)
+    const prev = editIdx, pk = sub ? sub.k : -1, n0 = prev >= 0 ? listItems(blocks[prev])?.length || 0 : 0;
+    const r = commitEdit(); if (prev >= 0 && i > prev) i += r.shift;
+    if (k >= 0 && prev === i && pk >= 0 && k > pk) k += (listItems(blocks[i])?.length || 0) - n0;   // 같은 목록에서 방금 항목을 늘리거나 지웠으면 그만큼 밀린다
     while (i < blocks.length && blocks[i].type === 'space') i++;
     if (i >= blocks.length) i = insertBlockAfter(blocks.length - 1, '');
     editIdx = i; lastIdx = i; render();
@@ -5436,7 +5460,7 @@ function smartEditor(t) {
   }
   function neighbor(dir) {
     let j = editIdx + dir; while (j >= 0 && j < blocks.length && blocks[j].type === 'space') j += dir;
-    if (j >= 0 && j < blocks.length) startEdit(j, dir < 0 ? 'end' : 'start');
+    if (j >= 0 && j < blocks.length) startEdit(j, dir < 0 ? 'end' : 'start', dir < 0 ? Infinity : 0);
   }
   function toggleTask(i, k) {
     let n = -1; const raw = blocks[i].raw.replace(/^(\s*(?:[-*+]|\d+[.)])\s+)\[( |x|X)\]/gm, (m, pre, c) => (++n === k ? `${pre}[${c === ' ' ? 'x' : ' '}]` : m));
@@ -5455,14 +5479,17 @@ function smartEditor(t) {
       const lm = /^(\s*)([-*+]|\d+[.)])(\s+)(\[[ xX]\]\s+)?(.*)$/.exec(line), qm = /^(\s*>+\s?)(.*)$/.exec(line);
       if (lm) { // 목록: 다음 항목 자동 생성, 빈 항목에서 Enter 면 목록 종료
         if (!lm[5].trim() && s >= le && lm[1]) { ta.setSelectionRange(ls, le); document.execCommand('insertText', false, lm[1].replace(/( {1,2}|\t)$/, '') + lm[2] + lm[3] + (lm[4] || '')); return; }   // 빈 하위 항목: 한 단계 내어쓰기
-        if (!lm[5].trim() && s >= le) { ta.value = v.slice(0, ls).replace(/\n$/, ''); newBlockAfterCurrent(''); return; }
+        if (!lm[5].trim() && s >= le) { const mid = sub && (sub.post || sub.ind); ta.value = v.slice(0, ls).replace(/\n$/, ''); if (mid) finish(); else newBlockAfterCurrent(''); return; }   // 목록 중간의 항목이면 빈 항목만 지우고 끝낸다
         const marker = /^\d+/.test(lm[2]) ? `${parseInt(lm[2], 10) + 1}${lm[2].slice(-1)}` : lm[2];
         document.execCommand('insertText', false, '\n' + lm[1] + marker + lm[3] + (lm[4] ? '[ ] ' : '')); return;
       }
       if (qm) { if (!qm[2].trim() && s >= le) { ta.value = v.slice(0, ls).replace(/\n$/, ''); newBlockAfterCurrent(''); return; } document.execCommand('insertText', false, '\n' + qm[1]); return; }
       const a = v.slice(0, s), b = v.slice(ta.selectionEnd).replace(/^\s+/, ''); ta.value = a; newBlockAfterCurrent(b); return;   // 문단/제목: 커서에서 둘로 나눈다
     }
-    if (e.key === 'Backspace' && !sel && s === 0 && !e.metaKey && !e.ctrlKey && !e.altKey) { if (mergePrev(ta)) e.preventDefault(); return; }
+    if (e.key === 'Backspace' && !sel && s === 0 && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (sub) { if (!v.trim() && sub.k > 0) { e.preventDefault(); startEdit(editIdx, 'end', sub.k - 1); } return; }   // 비운 항목에서 Backspace: 그 항목을 지우고 윗 항목으로
+      if (mergePrev(ta)) e.preventDefault(); return;
+    }
     if (e.key === 'ArrowUp' && !sel && !e.shiftKey && (s === 0 || (ls === 0 && oneLine))) { e.preventDefault(); neighbor(-1); return; }
     if (e.key === 'ArrowDown' && !sel && !e.shiftKey && (s === v.length || (nl < 0 && oneLine))) { e.preventDefault(); neighbor(1); return; }
     if (indentKey(e, ta, true)) return;
@@ -5473,12 +5500,15 @@ function smartEditor(t) {
     const { parts } = await uploadFiles(t, files); if (!parts.length) return;
     lastIdx = insertBlockAfter(lastIdx >= 0 && lastIdx < blocks.length ? lastIdx : blocks.length - 1, parts.join('\n\n')); changed(); render();
   }
-  // 입력: 블록 클릭=편집 (링크 클릭=이동, Alt+클릭=편집), 체크박스 토글, 이미지 붙여넣기/끌어놓기, 문서 단위 되돌리기
+  // 입력: 블록 클릭=편집 (목록은 클릭한 항목만, Alt+클릭=목록 전체 · 링크 클릭=이동, Alt+클릭=편집), 체크박스 토글, 이미지 붙여넣기/끌어놓기, 문서 단위 되돌리기
   doc.addEventListener('mousedown', (e) => {
-    const sb = e.target.closest('.sb'); if (!sb || sb.classList.contains('editing')) return;
+    const sb = e.target.closest('.sb'); if (!sb || e.target.closest('.sb-ta')) return;
+    const link = e.target.closest('a'), li = e.target.closest('li');
+    if (sb.classList.contains('editing') && (!sub || !li || li.classList.contains('li-edit'))) return;   // 항목을 편집 중이면 같은 목록의 다른 항목은 눌러서 옮겨 갈 수 있다
     if (e.target.closest('.cp, input[type=checkbox], video, audio, iframe, .att-pv')) return;
-    if (e.target.closest('a') && !e.altKey) return;   // 링크 클릭 = 이동 (Alt+클릭 = 그 블록 편집)
-    e.preventDefault(); startEdit(+sb.dataset.i, 'end');   // mousedown 을 막아 두면 편집 중이던 입력창이 먼저 blur 되며 화면이 바뀌는 일이 없다
+    if (link && !e.altKey) return;   // 링크 클릭 = 이동 (Alt+클릭 = 그 블록 편집)
+    const k = li && (link || !e.altKey) ? [...sb.querySelectorAll('li')].indexOf(li) : -1;
+    e.preventDefault(); startEdit(+sb.dataset.i, 'end', k);   // mousedown 을 막아 두면 편집 중이던 입력창이 먼저 blur 되며 화면이 바뀌는 일이 없다
   });
   doc.addEventListener('click', (e) => { if (e.target.closest('a') && e.altKey) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   pane.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
@@ -5489,7 +5519,7 @@ function smartEditor(t) {
     if (!doc.isConnected) { document.removeEventListener('keydown', onDocKey, true); if (smartCtx === ctx) smartCtx = null; return; }
     if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'z' || e.target.closest?.('textarea, input')) return;
     const to = hpos + (e.shiftKey ? 1 : -1); if (to < 0 || to >= hist.length) return;
-    e.preventDefault(); hpos = to; blocks = lexFrag(hist[hpos]); editIdx = -1; changed(false); render();
+    e.preventDefault(); hpos = to; blocks = lexFrag(hist[hpos]); editIdx = -1; sub = null; changed(false); render();
   };
   document.addEventListener('paste', onPaste, true); document.addEventListener('keydown', onDocKey, true);
   smartCtx = ctx; render();
@@ -5498,6 +5528,13 @@ function smartEditor(t) {
 
 // ───────── 하단 상태바의 전체 경로 (조각을 클릭하면 왼쪽 트리에서 그 위치로 이동) ─────────
 // 갤러리 하단 경로 클릭: 갤러리를 그 폴더로 옮기고 왼쪽 트리에서 펼쳐 선택한다.
+    if (i === editIdx) {   // 목록: 편집 중인 항목 자리에만 입력창을 넣는다 (하위 목록과 다른 항목은 그려진 그대로)
+      const li = d.querySelectorAll('li')[sub.k];
+      if (!li) { sub = null; d.replaceChildren(makeEditor(b.raw.replace(/\s+$/, ''))); return d; }
+      for (const n of [...li.childNodes]) if (!(n.nodeType === 1 && (n.tagName === 'UL' || n.tagName === 'OL'))) n.remove();
+      li.prepend(makeEditor(sub.shown)); li.classList.add('li-edit');
+      return d;
+    }
 // 워크스페이스 밖 폴더면 (파일 경로와 마찬가지로) 그 폴더를 워크스페이스로 열고, 새 화면에서 갤러리를 이어서 연다.
 function galPathClick(t, abs) {
   const inside = abs === state.root || abs.startsWith(state.root + '/');
@@ -5521,6 +5558,13 @@ async function revealInTree(rel, isDir) { // 해당 항목까지 폴더를 펼�
 }
 function drawPath(t) {
   const box = $('#st-path'); box.replaceChildren(); if (!t) return;
+    const its = k >= 0 ? listItems(blocks[i]) : null;
+    if (its) {
+      k = Math.max(0, Math.min(k, its.length - 1));
+      const raw = blocks[i].raw, seg = raw.slice(its[k].a, its[k].b), body = seg.replace(/\s+$/, ''), ind = /^[ \t]*/.exec(body)[0];
+      const shown = body.split('\n').map((l) => (l.startsWith(ind) ? l.slice(ind.length) : l.replace(/^[ \t]+/, ''))).join('\n');
+      sub = { k, pre: raw.slice(0, its[k].a), body, tail: seg.slice(body.length), post: raw.slice(its[k].b), ind, ind0: ind, shown };
+    }
   const inner = el('span', { className: 'pth' }); box.append(inner);
   if (t.kind === 'sql') { inner.textContent = t.connName; inner.title = 'SQL 콘솔'; return; }
   if (isDrop(t.path)) { const d = dropped.get(t.path); inner.textContent = /^https?:/.test(d?.url || '') ? d.url : t.path.split('/').pop() + '  — 끌어놓은 이미지'; inner.title = '경로를 알 수 없는 이미지 (탭을 닫으면 사라짐)'; return; }
@@ -5540,6 +5584,7 @@ function drawPath(t) {
   if (t.kind === 'run') {   // 누르면 스크립트를 편집기로 연다
     const label = (t.scriptPath || t.name).replace(state.home || '\u0000', '~');
     if (!t.scriptPath) { inner.textContent = label; return; }
+    if (sub) { const n = listItems(blocks[editIdx])?.length || 0, k = sub.k + dir; if (k >= 0 && k < n) return startEdit(editIdx, dir < 0 ? 'end' : 'start', k); }   // 목록 안에서는 위아래 항목으로
     inner.append(Object.assign(el('span', { className: 'seg', textContent: label, title: '스크립트 열기 (편집)' }), { onclick: () => openExternal(t.scriptPath) })); return;
   }
   if (t.kind === 'history') { inner.textContent = (t.repo.abs + (t.rel ? '/' + t.rel : '')).replace(state.home || '\u0000', '~') + (t.range ? `  ${t.range.a}–${t.range.b}줄` : ''); inner.title = 'Git 히스토리'; return; }
@@ -5565,11 +5610,18 @@ function drawPath(t) {
 
 // ───────── 폴더 열기 (⌘⇧O) / 파일 열기 (⌘O) ─────────
 const recents = () => store.get('recent', []);
+      if (sub) { document.execCommand('insertText', false, '\n'); return; }   // 항목 안의 이어지는 줄
 function addRecent(p) { store.set('recent', [p, ...recents().filter((x) => x !== p)].slice(0, 12)); }
 const pk = { items: [], sel: 0, dir: '', mode: 'dir' };
 // 즐겨찾기 폴더 (서버의 ~/.config/shooting-star/favorites.json 에 저장)
 // 파일은 'f:' + 절대경로, 폴더는 절대경로 그대로 저장한다
 let favs = [];
+    if (sub && e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !sel && ls === 0 && !/^\s/.test(line)) { // 항목의 단계 바꾸기 (Tab = 한 단계 안으로, Shift+Tab = 밖으로) — 바로 다시 그린다
+      e.preventDefault();
+      const ind = e.shiftKey ? sub.ind.replace(/( {1,2}|\t)$/, '') : sub.ind + '  ';
+      if (ind !== sub.ind) { sub.ind = ind; startEdit(editIdx, s, sub.k); }
+      return;
+    }
 // collection (즐겨찾기 묶음, fav-collections.json): cols = [{ id, name, parent }] — 2단계까지만 (parent 가 있는 것 아래에는 더 못 만든다), where = { 즐겨찾기 키: collection id }
 // 항목 순서는 favs 의 순서를 그대로 따른다 (collection 안에서도), collection 끼리의 순서는 cols 의 순서
 let favCols = { cols: [], where: {} };

@@ -740,6 +740,10 @@ mark.fmd.cur { background: var(--accent); color: var(--bg); }
 .sb-ta.h3 { font-size: 1.25em; font-weight: 700; } .sb-ta.h4, .sb-ta.h5, .sb-ta.h6 { font-weight: 700; }
 .sb-ta.code { font-family: var(--mono); font-size: .9em; background: var(--code); padding: 8px 10px; border-radius: 6px; }
 .sb-ta.quote { color: var(--fg2); }
+.smart-doc .sb.editing:has(.li-edit) { background: none; box-shadow: none; }   /* 목록은 편집 중인 항목 한 줄만 표시 */
+.smart-doc li.li-edit { list-style: none; }
+.smart-doc li.li-edit > .sb-ta { margin-left: -1em; width: calc(100% + 1em); background: var(--bg2); box-shadow: -3px 0 var(--bg2), -5px 0 var(--accent); border-radius: 3px; }
+.smart-doc li.li-edit > input[type=checkbox] { display: none; }
 .sb-tail { color: var(--fg2); font-size: 12.5px; padding: 10px 0; cursor: text; opacity: 0; transition: opacity .15s; }
 .smart-doc:hover .sb-tail, .smart-doc .sb-tail:only-child { opacity: .75; }
 
