@@ -17,6 +17,7 @@ if (process.argv[2] === 'secret') { require('./secret').cli(process.argv.slice(3
 const RUN = require('./run');
 const SECRET = require('./secret');
 const DB = require('./db');
+const QUERIES = require('./queries');
 const isUtf8 = require('buffer').isUtf8 || ((b) => b.equals(Buffer.from(b.toString('utf8'))));   // Node 18.14+
 
 const args = process.argv.slice(2);
@@ -1404,13 +1405,27 @@ async function api(req, res, url, root) {
     case 'GET /api/db/names':
       return send(res, 200, await DB.names(url.searchParams.get('id') || ''));
     case 'POST /api/db/cache/clear': // 메타데이터 캐시 버리기 (id 없으면 전체)
-      DB.clearCache(JSON.parse(await readBody(req)).id); return send(res, 200, { ok: true });
+    {
+      const { id } = JSON.parse(await readBody(req)); DB.clearCache(id);
+      setTimeout(() => { for (const c of DB.listConnections()) if (!id || c.id === id) QUERIES.check({ conn: c.name }).catch(() => {}); }, 2000);   // 스키마를 새로 가져왔으니 저장된 쿼리의 자동 메타(없어진 테이블 등)도 다시 계산
+      return send(res, 200, { ok: true });
+    }
     case 'GET /api/db/keys':
       return send(res, 200, { pk: await DB.keys(url.searchParams.get('id') || '', url.searchParams.get('schema') || '', url.searchParams.get('table') || '') });
     case 'POST /api/db/update': {
       const { id, schema, table, changes } = JSON.parse(await readBody(req));
       return send(res, 200, await DB.updateRows(id, schema, table, changes));
     }
+    case 'GET /api/db/saved': // 저장된 쿼리 (queries.js): q 가 있으면 검색, 없으면 전부
+      return send(res, 200, { dir: QUERIES.dir(), items: QUERIES.search(url.searchParams.get('q') || '', { conn: url.searchParams.get('conn') || undefined, limit: 100000 }) });
+    case 'PUT /api/db/saved':
+      return send(res, 200, await QUERIES.save(JSON.parse(await readBody(req))));
+    case 'DELETE /api/db/saved':
+      return send(res, 200, { removed: QUERIES.remove(url.searchParams.get('path') || '').path });
+    case 'POST /api/db/saved/check':
+      return send(res, 200, { changed: await QUERIES.check(JSON.parse(await readBody(req) || '{}')) });
+    case 'PUT /api/db/saved/dir':
+      return send(res, 200, { dir: QUERIES.setDir(JSON.parse(await readBody(req)).dir) });
     case 'GET /api/events': { // Server-Sent Events: 파일이 바뀌면 화면이 트리/열린 탭을 갱신한다
       getIndex(root);   // 파일 감시 시작
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store', Connection: 'keep-alive' });

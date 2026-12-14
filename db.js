@@ -340,6 +340,8 @@ function history({ id, q, limit = 100 } = {}) {
   if (q) { const w = String(q).toLowerCase(); rows = rows.filter((r) => r.sql.toLowerCase().includes(w)); }
   return rows.reverse().slice(0, Math.min(500, Number(limit) || 100));
 }
+// 저장된 쿼리(queries.js)와 같은 SQL 이면 실행 통계·결과 컬럼을 갱신한다 (UI·CLI·에이전트 어디서 실행해도)
+const savedHook = (c, sql, info) => { try { require('./queries').onRun(c, sql, info); } catch {} };
 const running = new Map();   // 연결 id → 실행 중인 어댑터 (취소용)
 // 페이징: SELECT 류는 서브쿼리로 감싸 LIMIT/OFFSET 을 건다 (DataGrip 처럼). 감쌀 수 없거나(여러 문장, SHOW/EXPLAIN 등) 감싼 쿼리가 실패하면 원본 그대로 실행한다.
 const WRAP_RE = /^\s*(?:\/\*[\s\S]*?\*\/\s*|--[^\n]*\n\s*)*(select|with|values|table|from)\b/i;
@@ -369,12 +371,13 @@ async function query(ref, sql, { limit = 1000, offset = 0, paginate = true, forc
   } catch (e) {
     const out = e.status ? e : err(String(e.message || e).replace(/^error: /i, ''), 400);
     if (!e.status && e.code !== 'NO_DRIVER') closeConn(c.id);
-    if (!internal && e.code !== 'NO_DRIVER') logHistory(c, sql, { ok: false, err: out.message.slice(0, 300), ms: Date.now() - t0, src });
+    if (!internal && e.code !== 'NO_DRIVER') { logHistory(c, sql, { ok: false, err: out.message.slice(0, 300), ms: Date.now() - t0, src }); if (!offset) savedHook(c, sql, { ok: false, err: out.message.slice(0, 300), ms: Date.now() - t0, src }); }
     throw out;
   }
   const hasMore = r.rows.length > limit;
   const rows = r.rows.slice(0, limit).map((row) => row.map(ser));
   if (!internal) logHistory(c, sql, { ok: true, rows: r.columns.length ? rows.length : undefined, affected: r.affected, ms: Date.now() - t0, src, ...(offset ? { offset } : {}) });
+  if (!internal && !offset) savedHook(c, sql, { ok: true, rows: r.columns.length ? rows.length : null, more: hasMore, columns: r.columns, ms: Date.now() - t0, src });
   return { columns: r.columns, rows, truncated: hasMore, hasMore, limit, offset, paged, affected: r.affected, ms: Date.now() - t0 };
 }
 async function count(ref, sql) {   // 전체 행 수 (요청할 때만)
@@ -528,6 +531,7 @@ const HELP = `ss db — DB 연결/쿼리 (UI 의 DB 메뉴, Claude/OpenAI 에이
   ss db add <이름> --kind postgres|mysql|mariadb|sqlite|duckdb|trino [--host h --port p --user u --database d | --file f]
             [--catalog c (Trino, 선택)] [--https] [--auth external (Trino: 브라우저로 로그인하는 외부 인증/OAuth2)] [--schemas 'a, b_*, !tmp_*'] [--password-env VAR] [--write]      (비밀번호는 환경변수에서 읽어 ~/.shooting-star/db/secrets.json 에 저장; --write 가 없으면 읽기 전용)
   ss db history [연결] [n]                     최근 실행한 쿼리 (UI 와 공유)
+  ss db q search|show|run|save|list …          저장된 쿼리 — 이름·설명·태그·쓰는 테이블/컬럼으로 검색 (ss db q help)
   ss db rm <연결>
   ss db logout <연결>                          외부 인증(Trino OAuth2) 로그인 토큰 삭제 → 다음 쿼리 때 브라우저로 다시 로그인
   ss db driver <종류>                          드라이버 설치·최신으로 업데이트 (postgres/mysql/mariadb/duckdb)
@@ -549,10 +553,15 @@ function parseFlags(argv) {
   }
   return { o, rest };
 }
+function printResult(r, o = {}) {
+  if (o.json) console.log(JSON.stringify(r)); else if (o.csv) console.log(csv(r.columns, r.rows));
+  else { console.log(r.columns.length ? table(r.columns, r.rows) : `OK${r.affected != null ? ` (${r.affected} rows affected)` : ''}`); console.error(`${r.rows.length} rows${r.offset ? ` (offset ${r.offset})` : ''}${r.hasMore ? ` — 더 있음: --offset ${r.offset + r.limit}${r.paged ? '' : ' (이 쿼리는 페이징 불가: --limit 을 늘리세요)'}` : ''} · ${r.ms}ms`); }
+}
 async function cli(argv) {
   const [sub, ...rest] = argv;
   try {
     if (!sub || sub === 'help' || sub === '--help') { process.stdout.write(HELP); return 0; }
+    if (sub === 'q' || sub === 'queries') return await require('./queries').cli(rest);
     const { o, rest: pos } = parseFlags(rest);
     if (sub === 'list') {
       const ls = listConnections().map(({ driver, ...c }) => ({ ...c, driver }));
@@ -562,9 +571,7 @@ async function cli(argv) {
       return 0;
     }
     if (sub === 'query') {
-      const r = await query(pos[0], pos.slice(1).join(' '), { limit: o.limit, offset: o.offset, src: 'cli' });
-      if (o.json) console.log(JSON.stringify(r)); else if (o.csv) console.log(csv(r.columns, r.rows));
-      else { console.log(r.columns.length ? table(r.columns, r.rows) : `OK${r.affected != null ? ` (${r.affected} rows affected)` : ''}`); console.error(`${r.rows.length} rows${r.offset ? ` (offset ${r.offset})` : ''}${r.hasMore ? ` — 더 있음: --offset ${r.offset + r.limit}${r.paged ? '' : ' (이 쿼리는 페이징 불가: --limit 을 늘리세요)'}` : ''} · ${r.ms}ms`); }
+      printResult(await query(pos[0], pos.slice(1).join(' '), { limit: o.limit, offset: o.offset, src: 'cli' }), o);
       return 0;
     }
     if (sub === 'schema') {
@@ -587,4 +594,4 @@ async function cli(argv) {
   finally { for (const k of [...pool.keys()]) if (!k.startsWith('t:')) closeConn(k); }
 }
 
-module.exports = { hooks, logout, clearCache, count, history, cancel, names, keys, updateRows, KINDS, listConnections, saveConnection, deleteConnection, findConn, installDriver, driverState, query, test, children, selectAll, cli, err, getSecret };
+module.exports = { printResult, hooks, logout, clearCache, count, history, cancel, names, keys, updateRows, KINDS, listConnections, saveConnection, deleteConnection, findConn, installDriver, driverState, query, test, children, selectAll, cli, err, getSecret };

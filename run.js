@@ -420,7 +420,7 @@ function contextText() {
   } catch {}
   try {
     const dbs = require('./db').listConnections();
-    if (dbs.length) { lines.push('[shooting-star] DB 연결: SQL 만 쓰면 된다 — `ss db query <이름> "<SQL>" [--json]` / `ss db schema <이름> [스키마 [테이블]]` (비밀번호는 ss 가 관리하니 묻거나 직접 접속하지 말 것, 읽기 전용 연결은 SELECT 류만)'); for (const d of dbs) lines.push(`- ${d.name} [${d.kind}${d.readOnly ? ', 읽기 전용' : ''}]`); }
+    if (dbs.length) { lines.push('[shooting-star] DB 연결: SQL 만 쓰면 된다 — `ss db query <이름> "<SQL>" [--json]` / `ss db schema <이름> [스키마 [테이블]]` (비밀번호는 ss 가 관리하니 묻거나 직접 접속하지 말 것, 읽기 전용 연결은 SELECT 류만)'); for (const d of dbs) lines.push(`- ${d.name} [${d.kind}${d.readOnly ? ', 읽기 전용' : ''}]`); lines.push(...require('./queries').contextLines()); }
   } catch {}
   return lines.join('\n');
 }
@@ -537,6 +537,18 @@ ss db query <conn> "SELECT ..." [--limit 1000] [--json|--csv]
 - Prefer \`--json\` when you will process the result (\`{columns, rows, truncated, hasMore}\`; rows are arrays in column order), and add a LIMIT to exploratory queries. \`--limit\`/\`--offset\` page through large results.
 - Do not guess table or column names: look them up with \`ss db schema\` first. Connection names are in \`ss db list\` (quote a name that has spaces).
 - You only write SQL. Never ask for, read or print DB passwords or connection strings, and do not connect with psql/mysql or a driver yourself.
+
+## Saved queries (search before writing analysis SQL)
+\`\`\`bash
+ss db q search <words...> [--conn <conn>] [--json]   # matches name, tags, description, tables, columns, SQL (every word must match)
+ss db q show <name>                                  # SQL + tables it reads, columns it uses, result columns, run stats
+ss db q run <name> [--limit N] [--json|--csv]
+ss db q save <name> --conn <conn> --desc "what it answers" --tags "a, b" --sql "SELECT ..."   [--force to overwrite]
+ss db q list | check | dir
+\`\`\`
+- Before writing SQL for an analysis, run \`ss db q search\` with a few words (Korean or English, table or column names work too). If a saved query fits, run or adapt it instead of starting from scratch, and say which one you used.
+- Saved queries are \`.sql\` files in a git repo (\`ss db q dir\`). Header lines \`-- name/conn/desc/tags\` are written by people; \`-- @tables/@uses/@columns/@warn\` are filled in automatically (on save, on \`check\`, and result columns on every run). A \`@warn\` line means a table it reads is no longer in the schema.
+- Save a query only when the user asks, or offer to when you wrote one that will clearly be reused. Write a desc that says what question it answers.
 `;
 // SessionStart hook: JSON(hookSpecificOutput.additionalContext) 으로 컨텍스트를 넣는다 — Claude 와 Devin 이 둘 다 받는 형식.
 // Devin 은 ~/.claude/settings.json 의 hook 도 읽어서, 둘 다 설치된 컴퓨터에서는 같은 세션에 이 명령이 두 번 돈다 → hookOnce 가 한 번만 내보낸다
@@ -558,7 +570,7 @@ function hookOnce() {
 const claudeDir = () => path.join(HOME, '.claude');
 const devinDir = () => path.join(HOME, '.config', 'devin');
 // 프롬프트 없이 실행하게 둘 명령 (앞부분 일치). db 는 읽기 전용 연결이면 SELECT 류만 통과한다 (쓰기 가능한 연결은 그 연결 설정이 허용한 것)
-const ALLOW_CMDS = ['ss run', 'ss secret', 'ss db list', 'ss db schema', 'ss db query'];
+const ALLOW_CMDS = ['ss run', 'ss secret', 'ss db list', 'ss db schema', 'ss db query', 'ss db q search', 'ss db q show', 'ss db q list', 'ss db q run'];
 const skillFiles = () => [path.join(claudeDir(), 'skills', 'ss-run', 'SKILL.md'), path.join(devinDir(), 'skills', 'ss-run', 'SKILL.md')];
 // ss 를 업데이트하면 다음 에이전트 세션 시작(hook)에서 skill 문서도 최신으로 맞춘다 (설치된 경우에만)
 function refreshSkill() {

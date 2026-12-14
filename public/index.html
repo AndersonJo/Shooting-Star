@@ -43,6 +43,8 @@
     <div class="mv-head"><span>DB</span><button id="btn-db-new" title="새 연결">＋</button><button id="btn-db-refresh" title="목록 새로고침 (캐시를 버리고 DB 에서 다시 가져옴)">⟳</button></div>
     <input id="db-q" placeholder="스키마·테이블 검색…" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
     <div id="db-list"></div>
+    <div class="mv-head sub" id="dbq-head" title="클릭: 접기/펼치기 · SQL 콘솔에서 ⌘S 로 저장"><span>저장된 쿼리</span><button id="btn-dbq-check" title="자동 메타 다시 계산 (쓰는 테이블·컬럼, 없어진 테이블)">⟳</button></div>
+    <div id="dbq-box"><input id="dbq-q" placeholder="저장된 쿼리 검색 — 이름·설명·태그·테이블·컬럼·SQL" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"><div id="dbq-list"></div></div>
     <div class="mv-head sub" id="db-cons-head" title="클릭: 접기/펼치기"><span>콘솔</span><button id="btn-cons-clean" title="닫힌 콘솔 모두 삭제">🗑</button></div>
     <div id="db-cons"></div>
   </div>
