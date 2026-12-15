@@ -78,12 +78,15 @@ func dragThumb(_ path: String, side: CGFloat = 160) -> NSImage {
     let ic = NSWorkspace.shared.icon(forFile: path); ic.size = NSSize(width: 64, height: 64); return ic
 }
 
-// 끌어 나가는 파일의 출처. 복사만 허용 (Finder 에 놓아도 원본이 옮겨지지 않는다), 앱 안으로는 허용하지 않는다.
+// 끌어 나가는 파일의 출처. 앱 밖으로는 Finder 가 끌 때와 같은 동작(복사·이동·링크)을 모두 허용한다, 앱 안으로는 허용하지 않는다.
+// 복사만 허용하면 웹에서 effectAllowed 가 "copy" 로 보여서, dropEffect 를 'move' 로 정하는 업로드 칸은 놓기를 받지 않는다
+// (Chrome 으로 확인: 복사만 → dragleave 로 끝남, 아래 값 → effectAllowed "all" 이고 놓임).
+// Finder 에 놓으면 Finder 에서 끌 때처럼 같은 볼륨은 옮기고 다른 볼륨은 복사한다.
 // WKWebView 자체도 끌기 출처 메서드를 갖고 있어서 따로 둔다 (덮어쓰면 편집기의 글자 끌기 등이 깨진다).
 final class FileDragSource: NSObject, NSDraggingSource {
     weak var view: DropWebView?
     func draggingSession(_ s: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        context == .outsideApplication ? .copy : []
+        context == .outsideApplication ? [.copy, .move, .link, .generic] : []
     }
     func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation: NSDragOperation) { view?.releaseMouse() }
 }

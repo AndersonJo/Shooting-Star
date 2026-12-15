@@ -775,12 +775,15 @@ function renderToolbar() {
   if (!t) { bar.replaceChildren(); return; }
   if (t.kind === 'run' || t.kind === 'sql') { bar.replaceChildren(el('span', { className: 'path' })); return; }
   if (t.kind === 'gallery') {
-    const d = t.g?.data, FM = state.platform === 'darwin' ? 'Finder' : '파일 관리자', sort = store.get('galSort', 'name'), names = store.get('galNames', true);
+    const d = t.g?.data, FM = state.platform === 'darwin' ? 'Finder' : '파일 관리자', sort = galSort(), names = store.get('galNames', true);
     const up = btn('↑ 상위', '상위 폴더 (Backspace)', () => d?.parent && galGo(t, d.parent)); up.disabled = !d?.parent;
     const size = el('input', { type: 'range', min: 100, max: 480, step: 10, value: store.get('galH', 220), title: '썸네일 크기', className: 'gal-size' });
     size.oninput = () => { store.set('galH', +size.value); galRelayout(t); };
     bar.replaceChildren(el('span', { className: 'path' }), up,
-      el('span', { className: 'seg' }, ...[['name', '이름', '이름순'], ['new', '최신', '수정 시각 최신순']].map(([m, label, tip]) => btn(label, tip, () => { store.set('galSort', m); galBuild(t); renderToolbar(); }, sort === m ? 'on' : ''))),
+      el('span', { className: 'seg' }, ...[['name', '이름', ['이름순 (ㄱ→ㅎ)', '이름 거꾸로 (ㅎ→ㄱ)'], '↑↓'], ['new', '최신', ['최신 먼저', '오래된 것 먼저'], '↓↑']].map(([m, label, tips, arrows]) => { // 켜진 것을 다시 누르면 방향이 바뀐다
+        const on = sort.by === m, r = +sort.rev;
+        return btn(on ? `${label} ${arrows[r]}` : label, on ? `폴더·파일: ${tips[r]} — 다시 누르면 ${tips[1 - r]}` : `폴더·파일: ${tips[0]}`, () => { store.set('galSort', m); store.set('galSortRev', on && !sort.rev); galBuild(t); renderToolbar(); }, on ? 'on' : '');
+      })),
       el('span', { className: 'sep' }), size,
       btn('파일 이름', '파일 이름 표시', () => { store.set('galNames', !names); t.g?.dom.classList.toggle('nonames', names); renderToolbar(); }, names ? 'on' : ''),
       el('span', { className: 'sep' }),
@@ -4770,15 +4773,18 @@ async function galLoad(t) {
   galBuild(t);
   if (t.path === state.active) { renderToolbar(); validate(); }
 }
-function galItems(t) {
-  const imgs = t.g.data?.images || [];
-  return store.get('galSort', 'name') === 'new' ? [...imgs].sort((a, b) => b.mtime - a.mtime) : imgs;   // 서버는 이름(자연) 정렬
+const galSort = () => ({ by: store.get('galSort', 'name'), rev: store.get('galSortRev', false) });
+function galSorted(list, time) { // 폴더와 이미지에 똑같이 쓴다. 서버는 이름(자연) 정렬로 준다, 시각이 같으면 이름순
+  const { by, rev } = galSort();
+  if (by === 'new') return [...list].sort((a, b) => (rev ? 1 : -1) * ((a[time] || 0) - (b[time] || 0)));
+  return rev ? [...list].reverse() : list;
 }
 
 function galleryView(t) {
   let g = t.g;
   if (g?.dom) { // 탭을 다시 열었을 때: 그대로 붙이고, 떨어져 있던 동안의 변경을 다시 읽는다
     galWatchDir(t);
+    if (g.data && g.sort !== JSON.stringify(galSort())) galBuild(t);   // 다른 갤러리 탭에서 정렬을 바꿨으면 맞춘다
     if (!g.dom.isConnected) { requestAnimationFrame(() => { g.scroller.scrollTop = g.scroll; }); galRefresh(t); }
     galPaint(t); galRelayout(t); return g.dom;
   }
@@ -4814,7 +4820,7 @@ function galTile(t, it) {
     if (macCtrl(e) && e.button !== 1) { tile._ctrlAt = Date.now(); galSelect(t, tile._i, true, e.shiftKey ? 'add' : 'toggle'); return; }   // 이어서 오는 contextmenu 는 무시 (브라우저마다 button 이 0 또는 2)
     if (e.button !== 0) return;
     loadImg('@ext' + abs, false);   // 더블클릭보다 먼저 전체화면용 이미지를 디코딩해 둔다
-    if (dragArm && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { // 앱(macOS): 이대로 끌면 실제 파일로 나간다 → Chrome 업로드 칸·Finder·메신저 등 (복사만). 고른 것 중 하나를 끌면 고른 것 전부
+    if (dragArm && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { // 앱(macOS): 이대로 끌면 실제 파일로 나간다 → Chrome 업로드 칸·Finder·메신저 등 (Finder 에서 끄는 것과 같음). 고른 것 중 하나를 끌면 고른 것 전부
       const g = t.g, many = g.picked.size > 1 && g.picked.has(it.name);
       dragArm.postMessage(many ? galPicked(t).map((x) => x._abs) : [tile._abs]);
     }
@@ -4863,7 +4869,8 @@ function galBuild(t) {
   const g = t.g, sc = g?.scroller; if (!sc) return;
   if (g.err || !g.data) { g.tileList = []; g.sel = -1; sc.replaceChildren(el('div', { className: 'gal-empty', textContent: g.err ? '폴더를 열 수 없습니다: ' + g.err : '불러오는 중…' })); return; }
   const d = g.data, curName = g.tileList[g.sel]?._it.name, tiles = new Map(), dirTiles = new Map();
-  g.tileList = galItems(t).map((it, i) => { // 바뀌지 않은 타일은 그대로 써서 다시 불러오지 않는다 (자동 갱신 때 깜빡임 없음)
+  g.sort = JSON.stringify(galSort());
+  g.tileList = galSorted(d.images, 'mtime').map((it, i) => { // 바뀌지 않은 타일은 그대로 써서 다시 불러오지 않는다 (자동 갱신 때 깜빡임 없음)
     let tile = g.tiles.get(it.name);
     if (!tile || tile._it.mtime !== it.mtime || tile._it.size !== it.size) { if (tile) g.io.unobserve(tile); tile = galTile(t, it); g.io.observe(tile); }
     imgv.ver.set('@ext' + tile._abs, it.mtime);   // 전체화면 보기도 바뀐 파일은 새로 불러온다
@@ -4871,7 +4878,7 @@ function galBuild(t) {
   });
   for (const [n, x] of g.tiles) if (!tiles.has(n)) g.io.unobserve(x);
   g.tiles = tiles;
-  const dirs = d.dirs.map((sd) => { const k = `${sd.name}|${sd.images}|${sd.cover}|${sd.coverMtime}`; const x = g.dirTiles.get(k) || galDirTile(t, sd); dirTiles.set(k, x); return x; });
+  const dirs = galSorted(d.dirs, 'time').map((sd) => { const k = `${sd.name}|${sd.images}|${sd.cover}|${sd.coverMtime}`; const x = g.dirTiles.get(k) || galDirTile(t, sd); dirTiles.set(k, x); return x; });
   g.dirTiles = dirTiles;
   const pp = g.pendingPick, first = pp && Date.now() - pp.at < 5000 ? g.tileList.find((x) => pp.names.has(x._it.name)) : null;
   if (first) { g.pendingPick = null; g.picked = new Set([...pp.names].filter((n) => tiles.has(n))); g.sel = first._i; g.anchor = first._it.name; requestAnimationFrame(() => first.scrollIntoView({ block: 'nearest' })); }   // 방금 붙여넣은 것들을 골라 둔다

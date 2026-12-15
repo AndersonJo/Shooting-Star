@@ -398,7 +398,7 @@ async function galleryList(dir) {
   const subs = await mapLimit(dirs.slice(0, 500), 16, async (name) => {
     const sub = path.join(dir, name);
     try {
-      const mt = (await fsp.stat(sub)).mtimeMs, c = subCache.get(sub);
+      const st = await fsp.stat(sub), mt = st.mtimeMs, c = subCache.get(sub);
       let v = c && c.mtime === mt ? c : null;
       if (!v) {
         const ns = (await fsp.readdir(sub)).filter((n) => !n.startsWith('.') && isImgName(n)).sort(natCmp);
@@ -406,8 +406,9 @@ async function galleryList(dir) {
         subCache.delete(sub); subCache.set(sub, v);
       }
       if (v.cover) { try { v.coverMtime = Math.round((await fsp.stat(path.join(sub, v.cover))).mtimeMs); } catch { v.coverMtime = 0; } }   // 대표 이미지 내용이 바뀐 것은 폴더 시각에 안 나온다
-      return { name, images: v.images, cover: v.cover, coverMtime: v.coverMtime };
-    } catch { return { name, images: 0, cover: null, coverMtime: 0 }; }
+      const time = Math.round(Math.max(mt, st.birthtimeMs || 0));   // '최신' 정렬용: 만든 시각과 안의 항목이 바뀐 시각 중 나중 것 (옛 수정 시각을 유지한 채 복사한 폴더도 방금 만든 것으로)
+      return { name, images: v.images, cover: v.cover, coverMtime: v.coverMtime, time };
+    } catch { return { name, images: 0, cover: null, coverMtime: 0, time: 0 }; }
   });
   capMap(dimCache, 200000); capMap(subCache, 20000);
   return { path: dir, parent: path.dirname(dir) !== dir ? path.dirname(dir) : null, dirs: subs, images, others, total: imgs.length, truncated: imgs.length > GALLERY_MAX };
