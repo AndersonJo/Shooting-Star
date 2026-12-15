@@ -5632,6 +5632,9 @@ function smartEditor(t) {
   function neighbor(dir) {
     if (sub) { const n = listItems(blocks[editIdx])?.length || 0, k = sub.k + dir; if (k >= 0 && k < n) return startEdit(editIdx, dir < 0 ? 'end' : 'start', k); }   // 목록 안에서는 위아래 항목으로
     let j = editIdx + dir; while (j >= 0 && j < blocks.length && blocks[j].type === 'space') j += dir;
+    // 화면에 보이는 빈 줄(sb-gap)이 있으면 건너뛰지 않고 한 줄씩 지나간다
+    if (dir < 0) { const { n } = gapAbove(editIdx); if (n > 0) return editGap(j, n - 1); }
+    else if (editIdx < blocks.length - 1 && gapBelow(editIdx).n > 0) return editGap(editIdx, 0);
     if (j >= 0 && j < blocks.length) startEdit(j, dir < 0 ? 'end' : 'start', dir < 0 ? Infinity : 0);
   }
   function toggleTask(i, k) {
