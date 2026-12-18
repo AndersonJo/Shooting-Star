@@ -5429,7 +5429,13 @@ async function attachFiles(files, taOverride) {
   if (t.mode === 'smart' && !taOverride) return smartCtx?.attach(files);   // 스마트 편집: 편집 중이 아니면 블록으로 추가
   const ta = taOverride || edTa(); if (!ta) return;
   const { parts } = await uploadFiles(t, files); if (!parts.length) return;
-  ta.focus(); document.execCommand('insertText', false, parts.join('\n'));   // 커서 위치에 삽입 (⌘Z 로 되돌릴 수 있다)
+  let ins = parts.join('\n');
+  if (ta.classList.contains('sb-ta')) {   // 스마트 편집: 이미지는 글 옆이 아니라 자기 줄에 (커서 앞뒤에 글이 있으면 줄을 바꿔 넣는다)
+    const v = ta.value, a = ta.selectionStart, b = ta.selectionEnd;
+    if (a > 0 && v[a - 1] !== '\n') ins = '\n' + ins;
+    if (b < v.length && v[b] !== '\n') ins += '\n';
+  }
+  ta.focus(); document.execCommand('insertText', false, ins);   // 커서 위치에 삽입 (⌘Z 로 되돌릴 수 있다)
 }
 function pickFiles() {
   const inp = el('input', { type: 'file', multiple: true });
@@ -5451,7 +5457,7 @@ function smartEditor(t) {
     if (p && tok.type === 'space' && /^[ \t]+/.test(tok.src) && /(^|\n)[ \t]*(?:[-*+]|\d+[.)])(?: \[[ xX]\])?$/.test(p.raw)) { const w = /^[ \t]+/.exec(tok.src)[0]; p.raw += w; if (tok.src.length > w.length) out.push({ type: 'space', raw: tok.src.slice(w.length), tok }); return out; }
     out.push({ type: tok.type, raw: tok.src, tok }); return out;
   }, []);
-  let blocks = lexFrag(t.content.replace(/\r\n/g, '\n')), editIdx = -1, lastIdx = -1;
+  let blocks = lexFrag(t.content.replace(/\r\n/g, '\n')), editIdx = -1, lastIdx = -1, lastLine = -1;   // lastLine: 마지막으로 편집한 원문 줄 (편집 중이 아닐 때 붙여넣은 이미지는 그 아래 줄에)
   doc._blockLines = () => { let line = 1; return blocks.map((b) => { const a = line, n = b.raw.replace(/\s+$/, '').split('\n').length; line += b.raw.split('\n').length - 1; return { a, b: a + n - 1 }; }); };   // 블록 i → 원문 줄 범위 (Git 히스토리용)
   const src = () => blocks.map((b) => b.raw).join('');
   const eof0 = /\n*$/.exec(t.content.replace(/\r\n/g, '\n'))[0];   // 파일 끝 줄바꿈: 블록을 더하고 지우다 보면 늘어난다 → 처음 파일의 개수보다 많으면 맞춘다
@@ -5527,7 +5533,9 @@ function smartEditor(t) {
   function commitEdit() { // 편집 중인 블록을 확정. 반환: { shift: 뒤쪽 블록 인덱스 이동량, last: 확정된 영역의 마지막 블록 인덱스 }
     if (editIdx < 0) return { shift: 0, last: -1 };
     const i = editIdx, ta = doc.querySelector('.sb-ta'); editIdx = -1; if (!ta) { sub = null; return { shift: 0, last: i }; }
-    const raw = rawFor(i, ta.value), old = blocks[i]; sub = null;
+    const raw = rawFor(i, ta.value), old = blocks[i];
+    lastLine = lineNo(i) + (sub ? (sub.para ? sub.k - (sub.virtual && !ta.value.trim() ? 1 : 0) : nls(sub.pre)) : Math.max(0, nls(ta.value.replace(/\s+$/, ''))));
+    sub = null;
     if (raw === old.raw && !old.fresh) return { shift: 0, last: i };
     if (!raw && old.gap) { // 빈 줄을 눌러 만든 블록을 비운 채 떠남: 나눴던 빈 줄을 원래대로 (gap.pad: 나누면서 더한 줄바꿈 수)
       const hi = blocks[i + 1]; if (old.gap.pad && hi?.type === 'space') hi.raw = hi.raw.slice(old.gap.pad);
@@ -5834,7 +5842,17 @@ function smartEditor(t) {
   async function attach(files) { // 편집 중이면 커서 위치에, 아니면 마지막으로 만진 블록 뒤(없으면 문서 끝)에 이미지 블록으로 추가
     const ta = doc.querySelector('.sb-ta'); if (ta) return attachFiles(files, ta);
     const { parts } = await uploadFiles(t, files); if (!parts.length) return;
-    lastIdx = insertBlockAfter(lastIdx >= 0 && lastIdx < blocks.length ? lastIdx : blocks.length - 1, parts.join('\n\n')); changed(); render();
+    let line = 0;   // 마지막으로 편집한 줄이 문단이면 그 바로 아래 줄들로 (빈 줄 없이 — 글 바로 밑에 이미지)
+    if (lastLine >= 0) for (let j = 0; j < blocks.length; j++) {
+      const raw = blocks[j].raw, L = paraLines(blocks[j]);
+      if (blocks[j].type !== 'space' && lastLine >= line && lastLine < line + raw.replace(/\s+$/, '').split('\n').length) {
+        if (!L) break;
+        const rel = lastLine - line; blocks.splice(j, 1, ...lexFrag([...L.slice(0, rel + 1), ...parts, ...L.slice(rel + 1)].join('\n') + tailOf(raw)));
+        lastLine += parts.length; lastIdx = j; changed(); render(); return;
+      }
+      line += nls(raw);
+    }
+    lastIdx = insertBlockAfter(lastIdx >= 0 && lastIdx < blocks.length ? lastIdx : blocks.length - 1, parts.join('\n')); changed(); render();
   }
   // 입력: 블록 클릭=편집 (목록은 클릭한 항목만, Alt+클릭=목록 전체 · 링크 클릭=이동, Alt+클릭=편집), 체크박스 토글, 이미지 붙여넣기/끌어놓기, 문서 단위 되돌리기
   doc.addEventListener('mousedown', (e) => {
