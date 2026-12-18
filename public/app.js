@@ -5448,13 +5448,14 @@ function smartEditor(t) {
   marked.setOptions({ gfm: true, breaks: settings.mdBreaks !== false });   // 줄바꿈 처리는 토큰을 만들 때 정해진다
   const lexFrag = (raw) => mdLex(raw, true).reduce((out, tok) => { // raw: 파일의 원래 글자 (보정 전)
     const p = out[out.length - 1];   // 빈 목록 항목 '- ' 의 공백은 목록 토큰이 아니라 뒤의 space 로 떨어져 나온다: 목록에 붙여 둬야 다시 lex 해도 '-' (제목 밑줄) 이 되지 않는다
-    if (p && tok.type === 'space' && /^[ \t]+/.test(tok.src) && /(^|\n)[ \t]*(?:[-*+]|\d+[.)])$/.test(p.raw)) { const w = /^[ \t]+/.exec(tok.src)[0]; p.raw += w; if (tok.src.length > w.length) out.push({ type: 'space', raw: tok.src.slice(w.length), tok }); return out; }
+    if (p && tok.type === 'space' && /^[ \t]+/.test(tok.src) && /(^|\n)[ \t]*(?:[-*+]|\d+[.)])(?: \[[ xX]\])?$/.test(p.raw)) { const w = /^[ \t]+/.exec(tok.src)[0]; p.raw += w; if (tok.src.length > w.length) out.push({ type: 'space', raw: tok.src.slice(w.length), tok }); return out; }
     out.push({ type: tok.type, raw: tok.src, tok }); return out;
   }, []);
   let blocks = lexFrag(t.content.replace(/\r\n/g, '\n')), editIdx = -1, lastIdx = -1;
   doc._blockLines = () => { let line = 1; return blocks.map((b) => { const a = line, n = b.raw.replace(/\s+$/, '').split('\n').length; line += b.raw.split('\n').length - 1; return { a, b: a + n - 1 }; }); };   // 블록 i → 원문 줄 범위 (Git 히스토리용)
   const src = () => blocks.map((b) => b.raw).join('');
-  const toContent = (s) => (eol === '\r\n' ? s.replace(/\n/g, '\r\n') : s);
+  const eof0 = /\n*$/.exec(t.content.replace(/\r\n/g, '\n'))[0];   // 파일 끝 줄바꿈: 블록을 더하고 지우다 보면 늘어난다 → 처음 파일의 개수보다 많으면 맞춘다
+  const toContent = (s) => { const e = /\n*$/.exec(s)[0]; if (e.length > Math.max(1, eof0.length) && s.trim()) s = s.slice(0, s.length - e.length) + (eof0 || '\n'); return eol === '\r\n' ? s.replace(/\n/g, '\r\n') : s; };
   const hist = [src()]; let hpos = 0;
   const tailOf = (raw) => raw.slice(raw.trimEnd().length), nls = (x) => (x.match(/\n/g) || []).length;
   // 목록은 블록 전체가 아니라 클릭한 항목만 편집한다. sub: 편집 중인 항목 { k: 몇 번째 항목, pre/post: 그 항목 앞뒤의 원문, body: 항목 원문, tail: 항목 뒤 줄바꿈, ind: 들여쓰기, shown: 입력창에 보이는 글 (들여쓰기를 뺀 것) }
@@ -5563,10 +5564,13 @@ function smartEditor(t) {
   function fit(ta) { // 높이 자동 + 입력 중 즉시 서식 (## → 제목 크기)
     ta.className = 'sb-ta' + (lvl(ta.value) ? ' h' + lvl(ta.value) : '') + (/^\s*(```|~~~)/.test(ta.value) ? ' code' : '') + (/^>/.test(ta.value) ? ' quote' : '');
     // 표시('- ', '## ')는 왼쪽 여백에 걸어 두어 글자가 볼 때와 같은 자리에 오게 한다 (클릭해도 글이 옆으로 밀리지 않는다)
-    const li = ta.parentElement?.classList.contains('li-edit') ? ta.parentElement : null, first = ta.value.split('\n', 1)[0];
-    const pre = (li ? /^(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/ : /^#{1,6}[ \t]+/).exec(first)?.[0] || '';
+    // 목록을 새로 쓰는 중인 문단('- 첫 항목')과 인용('> ')도 그려질 자리(목록·인용의 들여쓰기)에 맞춘다
+    const li = ta.parentElement?.classList.contains('li-edit') ? ta.parentElement : null, first = ta.value.split('\n', 1)[0], code = ta.classList.contains('code');
+    const LIST_PRE = /^(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/, listLike = !li && !code && LIST_PRE.test(first), quote = !li && !code && /^>/.test(first);
+    const pre = ((li || listLike) ? LIST_PRE : quote ? /^>[ \t]?/ : /^#{1,6}[ \t]+/).exec(first)?.[0] || '';
     let off = -textW(pre, ta);
-    if (li && /\[[ xX]\]/.test(pre)) { const cb = el('span'); cb.innerHTML = '<input type="checkbox"> '; li.append(cb); off += cb.getBoundingClientRect().width; cb.remove(); }   // 할 일 항목: 볼 때는 체크박스 뒤에서 글이 시작한다
+    if (listLike || (quote && pre)) { const pr = el(quote ? 'blockquote' : 'ul'); ta.parentElement.append(pr); const c = getComputedStyle(pr); off += parseFloat(c.paddingLeft) + parseFloat(c.borderLeftWidth); pr.remove(); }
+    if ((li || listLike) && /\[[ xX]\]/.test(pre)) { const cb = el('span'); cb.innerHTML = '<input type="checkbox"> '; ta.parentElement.append(cb); off += cb.getBoundingClientRect().width; cb.remove(); }   // 할 일 항목: 볼 때는 체크박스 뒤에서 글이 시작한다
     ta.style.marginLeft = off ? off + 'px' : ''; ta.style.width = off ? `calc(100% + ${-off}px)` : '';
     ta.closest('.sb')?.classList.toggle('hang', !li && off < 0);   // 제목: 편집 표시줄을 '##' 왼쪽으로
     ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px';
@@ -5716,13 +5720,14 @@ function smartEditor(t) {
       let fence = null; for (const l of v.slice(0, le).split('\n')) { const f = FENCE.exec(l); if (f && (!fence || (f[2][0] === fence.c && !f[1]))) fence = fence ? null : { c: f[2][0], col: f[0].length - f[2].length }; }
       if (fence) { document.execCommand('insertText', false, '\n' + ' '.repeat(fence.col)); return; }   // 항목 안의 코드 블록: 새 항목이 아니라 코드 줄 (들여쓰기를 맞춰야 항목 안에 남는다)
       let lm = LM.exec(line); const qm = /^(\s*>+\s?)(.*)$/.exec(line);
-      if (!lm && sub && !qm && ls > 0) lm = LM.exec(first);   // 항목의 이어지는 줄(닫은 코드 블록 등)에서 Enter: 다음 항목 (줄만 바꾸려면 Shift+Enter)
+      if (!lm && !qm && ls > 0 && (sub || blocks[editIdx].type !== 'list')) lm = LM.exec(first);   // 항목의 이어지는 줄(닫은 코드 블록 등)에서 Enter: 다음 항목 (줄만 바꾸려면 Shift+Enter)
       if (lm) { // 목록: 다음 항목 자동 생성, 빈 항목에서 Enter 면 목록 종료
         if (!lm[5].trim() && s >= le && sub && sub.ind && !lm[1]) { setItemInd(ta, sub.ind.replace(/( {1,2}|\t)$/, ''), 'end'); return; }   // 빈 하위 항목 (항목 편집): 한 단계 내어쓰기
         if (!lm[5].trim() && s >= le && lm[1]) { ta.setSelectionRange(ls, le); document.execCommand('insertText', false, lm[1].replace(/( {1,2}|\t)$/, '') + lm[2] + lm[3] + (lm[4] || '')); return; }   // 빈 하위 항목: 한 단계 내어쓰기
         if (!lm[5].trim() && s >= le) { const mid = sub && sub.post; ta.value = v.slice(0, ls).replace(/\n$/, ''); if (mid) finish(); else newBlockAfterCurrent(''); return; }   // 목록 중간의 항목이면 빈 항목만 지우고 끝낸다
         const marker = /^\d+/.test(lm[2]) ? `${parseInt(lm[2], 10) + 1}${lm[2].slice(-1)}` : lm[2], pre = marker + lm[3] + (lm[4] ? '[ ] ' : '');
-        document.execCommand('insertText', false, '\n' + lm[1] + pre);
+        let ca = s, cb = ta.selectionEnd; while (ca > ls && v[ca - 1] === ' ' && ca > ls + lm[1].length + lm[2].length + 1) ca--; while (v[cb] === ' ') cb++;   // 나누는 자리 앞뒤 공백은 버린다
+        ta.setSelectionRange(ca, cb); document.execCommand('insertText', false, '\n' + lm[1] + pre);
         if (sub || blocks[editIdx].type !== 'list') {   // 새 항목은 따로 편집: 지금 항목을 확정하고 새 항목 한 줄만 입력창으로 (Alt+클릭으로 연 목록 전체 편집이면 그 안에서 계속)
           let no = nls(v.slice(0, s)) + 1 + (sub ? nls(sub.pre) : 0); for (let j = 0; j < editIdx; j++) no += nls(blocks[j].raw);
           const col = (sub ? sub.ind.length : 0) + lm[1].length + pre.length;
