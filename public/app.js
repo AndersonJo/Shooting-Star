@@ -5548,9 +5548,18 @@ function smartEditor(t) {
     startEdit(gapBelow(i).n > 0 ? insertInGap(i, line) : insertBlockAfter(i, ''), 0);
   }
   const lvl = (v) => /^(#{1,6})\s/.exec(v)?.[1].length || 0;
+  let measureCtx = null;
+  const textW = (txt, ta) => { if (!txt) return 0; measureCtx ||= document.createElement('canvas').getContext('2d'); measureCtx.font = getComputedStyle(ta).font; return measureCtx.measureText(txt).width; };
   function fit(ta) { // 높이 자동 + 입력 중 즉시 서식 (## → 제목 크기)
-    ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px';
     ta.className = 'sb-ta' + (lvl(ta.value) ? ' h' + lvl(ta.value) : '') + (/^\s*(```|~~~)/.test(ta.value) ? ' code' : '') + (/^>/.test(ta.value) ? ' quote' : '');
+    // 표시('- ', '## ')는 왼쪽 여백에 걸어 두어 글자가 볼 때와 같은 자리에 오게 한다 (클릭해도 글이 옆으로 밀리지 않는다)
+    const li = ta.parentElement?.classList.contains('li-edit') ? ta.parentElement : null, first = ta.value.split('\n', 1)[0];
+    const pre = (li ? /^(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/ : /^#{1,6}[ \t]+/).exec(first)?.[0] || '';
+    let off = -textW(pre, ta);
+    if (li && /\[[ xX]\]/.test(pre)) { const cb = el('span'); cb.innerHTML = '<input type="checkbox"> '; li.append(cb); off += cb.getBoundingClientRect().width; cb.remove(); }   // 할 일 항목: 볼 때는 체크박스 뒤에서 글이 시작한다
+    ta.style.marginLeft = off ? off + 'px' : ''; ta.style.width = off ? `calc(100% + ${-off}px)` : '';
+    ta.closest('.sb')?.classList.toggle('hang', !li && off < 0);   // 제목: 편집 표시줄을 '##' 왼쪽으로
+    ta.style.height = 'auto'; ta.style.height = ta.scrollHeight + 'px';
   }
   const imgFiles = clipFiles;
   function makeEditor(value) {
@@ -5571,7 +5580,7 @@ function smartEditor(t) {
       const li = d.querySelectorAll('li')[sub.k];
       if (!li) { sub = null; d.replaceChildren(makeEditor(b.raw.replace(/\s+$/, ''))); return d; }
       for (const n of [...li.childNodes]) if (!(n.nodeType === 1 && (n.tagName === 'UL' || n.tagName === 'OL'))) n.remove();
-      li.prepend(makeEditor(sub.shown + (MARK_ONLY.test(sub.shown) ? ' ' : '')));   // 내용 없는 항목은 끝 공백이 잘려 '-' 만 남아 있다: 입력창에는 '- ' 로 li.classList.add('li-edit');
+      li.prepend(makeEditor(sub.shown + (MARK_ONLY.test(sub.shown) ? ' ' : ''))); li.classList.add('li-edit');   // 내용 없는 항목은 끝 공백이 잘려 '-' 만 남아 있다: 입력창에는 '- ' 로
       return d;
     }
     d.querySelectorAll('input[type=checkbox]').forEach((c, k) => { c.disabled = false; c.onchange = () => toggleTask(i, k); });
