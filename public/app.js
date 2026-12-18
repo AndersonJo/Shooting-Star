@@ -1130,7 +1130,7 @@ function mdRenderFull(pv, t) {
     line += tk.raw.split('\n').length - 1;
   }
   const seq = ++mdSeq, key = mdKey(t), old = pv.firstElementChild, root = el('div', { className: 'md' }), atts = [];
-  const blocks = html.map((h, i) => ({ line: lines[i], nodes: mdBlockNodes(h, t, atts, raws[i]) }));
+  const blocks = html.map((h, i) => ({ line: lines[i], n: mdRawLines(raws[i]), nodes: mdBlockNodes(h, t, atts, raws[i]) }));
   for (const b of blocks) root.append(...b.nodes);
   if (old) reuseImgs(old, root);
   pv.replaceChildren(root); mdFinish(root, key, seq, blocks);
@@ -1142,8 +1142,16 @@ function mdBlockNodes(h, t, atts, raw = '') {   // 워커/화면이 만든 블�
   if (h == null) box.textContent = raw; else { box.innerHTML = mdSanitize(h); mdPost(box, t, atts); }
   return [...box.childNodes];
 }
+const mdRawLines = (raw) => (raw || '').replace(/\s+$/, '').split('\n').length;   // 블록이 차지하는 원문 줄 수 (뒤의 빈 줄 제외)
 function mdFinish(root, key, seq, blocks) {   // 블록 목록·스크롤 동기화용 위치(블록의 첫 요소 ↔ 원문 시작 줄)를 기억
-  const anchors = []; for (const b of blocks) { const e = b.nodes.find((n) => n.nodeType === 1); if (e) anchors.push({ e, line: b.line }); }
+  const anchors = [];
+  blocks.forEach((b, i) => {
+    const e = b.nodes.find((n) => n.nodeType === 1); if (!e) return; anchors.push({ e, line: b.line });
+    // 빈 줄은 스마트 편집과 같게: 블록 사이 빈 줄 하나 = 한 줄 높이(기본 간격), 더 있으면 그 수만큼 (문서 맨 앞의 빈 줄도)
+    const p = blocks[i - 1], blank = p ? b.line - p.line - (p.n || 1) : b.line;
+    if (blank > (p ? 1 : 0)) e.style.marginTop = `calc(var(--lh) * ${blank})`; else e.style.removeProperty('margin-top');
+    if (!e.getAttribute('style')) e.removeAttribute('style');
+  });
   root._md = { key, seq, blocks, anchors };
 }
 function mdApply(r) {
@@ -1165,7 +1173,8 @@ function mdApply(r) {
       const kids = [...tmp.childNodes]; let k = 0; for (const f of fresh) kept.push(f.map(() => kids[k++]));
       const frag = document.createDocumentFragment(); frag.append(...kids); root.insertBefore(frag, ref);
     }
-    const blocks = r.lines.map((line, i) => ({ line, nodes: i < a ? prev[i].nodes : i >= r.lines.length - b ? prev[prev.length - (r.lines.length - i)].nodes : kept[i - a] }));
+    const pb = (i) => (i < a ? prev[i] : i >= r.lines.length - b ? prev[prev.length - (r.lines.length - i)] : null);
+    const blocks = r.lines.map((line, i) => ({ line, n: pb(i) ? pb(i).n : mdRawLines(r.raws[i - a]), nodes: pb(i) ? pb(i).nodes : kept[i - a] }));
     mdFinish(root, key, r.seq, blocks);
   } catch (e) { pv.replaceChildren(el('pre', { className: 'tree', textContent: e.message, style: 'color:var(--err)' })); }
   done();
@@ -5549,7 +5558,8 @@ function smartEditor(t) {
   }
   const lvl = (v) => /^(#{1,6})\s/.exec(v)?.[1].length || 0;
   let measureCtx = null;
-  const textW = (txt, ta) => { if (!txt) return 0; measureCtx ||= document.createElement('canvas').getContext('2d'); measureCtx.font = getComputedStyle(ta).font; return measureCtx.measureText(txt).width; };
+  // 글자 폭: font 단축 속성은 WebKit(맥 앱)에서 빈 문자열이라 낱낱의 속성으로 만든다
+  const textW = (txt, ta) => { if (!txt) return 0; measureCtx ||= document.createElement('canvas').getContext('2d'); const cs = getComputedStyle(ta); measureCtx.font = `${cs.fontStyle} ${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`; return measureCtx.measureText(txt).width; };
   function fit(ta) { // 높이 자동 + 입력 중 즉시 서식 (## → 제목 크기)
     ta.className = 'sb-ta' + (lvl(ta.value) ? ' h' + lvl(ta.value) : '') + (/^\s*(```|~~~)/.test(ta.value) ? ' code' : '') + (/^>/.test(ta.value) ? ' quote' : '');
     // 표시('- ', '## ')는 왼쪽 여백에 걸어 두어 글자가 볼 때와 같은 자리에 오게 한다 (클릭해도 글이 옆으로 밀리지 않는다)
@@ -5587,7 +5597,7 @@ function smartEditor(t) {
     return d;
   }
   function gapEl(i, n) {
-    const sp = el('div', { className: 'sb-gap' }); sp.style.height = n * 1.65 + 'em';
+    const sp = el('div', { className: 'sb-gap' }); sp.style.height = `calc(var(--lh) * ${n})`;
     sp.onmousedown = (e) => { if (e.button) return; e.preventDefault(); e.stopPropagation(); const b = sp.getBoundingClientRect(); editGap(i, Math.max(0, Math.min(n - 1, Math.floor((e.clientY - b.top) / b.height * n)))); };
     return sp;
   }
@@ -5629,7 +5639,7 @@ function smartEditor(t) {
   const finish = () => { commitEdit(); render(); };
   function setItemInd(ta, ind, where) { // 편집 중인 항목의 단계를 바꾼다
     if (MARK_ONLY.test(ta.value.trim())) {   // 아직 빈 항목: 문서에는 내용을 쓴 뒤에 반영하고 지금은 들여쓰기만 보여 준다 (빈 하위 항목 '  -' 는 윗 항목의 제목 밑줄(setext)로 읽힌다)
-      sub.ind = ind; const li = ta.closest('li'); if (li) li.style.marginLeft = (ind.replace(/\t/g, '  ').length - sub.ind0.replace(/\t/g, '  ').length) * 0.8 + 'em';
+      sub.ind = ind; const li = ta.closest('li'); if (li) li.style.marginLeft = (ind.replace(/\t/g, '  ').length - sub.ind0.replace(/\t/g, '  ').length) / 2 * (parseFloat(getComputedStyle(li.parentElement).paddingLeft) || 0) + 'px';   // 한 단계 = 그려진 하위 목록의 들여쓰기만큼
       live(); return;
     }
     const f = sub.fresh; sub.ind = ind; sub.fresh = ''; startEdit(editIdx, where, sub.k); if (sub) sub.fresh = f;

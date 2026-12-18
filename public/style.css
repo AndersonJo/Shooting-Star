@@ -308,7 +308,7 @@ textarea.editor.wrap { white-space: pre-wrap; word-break: break-word; }
 #status .ok { color: var(--ok); }
 
 /* markdown */
-.md { padding: 20px 32px 60px; max-width: 920px; margin: 0 auto; line-height: 1.65; font-size: calc(14.5px * var(--cz)); word-wrap: break-word; }
+.md { --lh: calc(14.5px * var(--cz) * 1.65); padding: 20px 32px 60px; max-width: 920px; margin: 0 auto; line-height: 1.65; font-size: calc(14.5px * var(--cz)); word-wrap: break-word; }
 .md h1, .md h2 { border-bottom: 1px solid var(--bd); padding-bottom: .25em; }
 .md h1, .md h2, .md h3, .md h4 { margin: 1.4em 0 .6em; line-height: 1.25; }
 .md h1:first-child { margin-top: 0; }
@@ -730,7 +730,7 @@ mark.fmd.cur { background: var(--accent); color: var(--bg); }
 
 /* 스마트 편집: 블록 단위 라이브 편집 */
 .smart-doc { padding-bottom: 40vh; }
-.smart-doc .sb { position: relative; margin: 0 -10px 1.65em; padding: 1px 10px; border-radius: 6px; cursor: text; }
+.smart-doc .sb { position: relative; margin: 0 -10px var(--lh); padding: 0 10px; border-radius: 6px; cursor: text; }
 .smart-doc .sb-gap { cursor: text; border-radius: 6px; }
 .smart-doc .sb-gap:hover { background: var(--hover); }
 .smart-doc .sb:hover { background: var(--hover); }
@@ -1362,3 +1362,7 @@ a.hv-a:hover { text-decoration: underline; }
 .st-scope-h button, .st-scope-d button { font-size: 11.5px; padding: 1px 8px; }
 .st-scope-d { display: flex; align-items: center; gap: 6px; font: 12px var(--mono); color: var(--fg2); padding: 2px 0 0 4px; }
 .st-scope-d span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 보기와 스마트 편집이 같은 간격: 블록 사이 = 한 줄 높이 (--lh), 빈 줄이 더 있으면 줄 수만큼 (mdFinish 가 margin-top 으로).
+   .md .pre-wrap 같은 블록별 여백보다 이겨야 해서 파일 맨 끝에 둔다 */
+.md:not(.smart-doc) > * { margin-top: 0; margin-bottom: var(--lh); }
