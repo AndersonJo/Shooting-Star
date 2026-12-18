@@ -747,6 +747,9 @@ mark.fmd.cur { background: var(--accent); color: var(--bg); }
 .smart-doc li.li-edit { list-style: none; }
 .smart-doc li.li-edit > .sb-ta { background: var(--bg2); box-shadow: -3px 0 var(--bg2), -5px 0 var(--accent); border-radius: 3px; }
 .smart-doc li.li-edit > input[type=checkbox] { display: none; }
+.smart-doc .sb-ln { display: block; }   /* 문단의 한 줄 (스마트 편집은 줄 단위로 누르고 편집) */
+.smart-doc .sb.editing:has(.ln-edit) { background: none; box-shadow: none; }
+.smart-doc .ln-edit > .sb-ta { background: var(--bg2); box-shadow: -3px 0 var(--bg2), -5px 0 var(--accent); border-radius: 3px; }
 .sb-tail { color: var(--fg2); font-size: 12.5px; padding: 10px 0; cursor: text; opacity: 0; transition: opacity .15s; }
 .smart-doc:hover .sb-tail, .smart-doc .sb-tail:only-child { opacity: .75; }
 
