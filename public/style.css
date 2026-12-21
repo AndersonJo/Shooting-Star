@@ -363,6 +363,7 @@ table.sheet td.num { text-align: right; }
 .md .pre-wrap:hover > .cp { opacity: 1; }
 .md .pre-wrap:hover > .lang { opacity: 0; }
 .md blockquote { margin: 0; padding: 0 1em; color: var(--fg2); border-left: 3px solid var(--bd); }
+.md blockquote > :first-child { margin-top: 0; } .md blockquote > :last-child { margin-bottom: 0; }   /* 안쪽 문단의 여백이 인용 밖으로 새어 위아래가 벌어지지 않게 */
 .md table { border-collapse: collapse; display: block; overflow: auto; }
 .md th, .md td { border: 1px solid var(--bd); padding: 4px 10px; }
 .md tr:nth-child(even) td { background: var(--bg2); }
@@ -730,7 +731,7 @@ mark.fmd.cur { background: var(--accent); color: var(--bg); }
 
 /* 스마트 편집: 블록 단위 라이브 편집 */
 .smart-doc { padding-bottom: 40vh; }
-.smart-doc .sb { position: relative; margin: 0 -10px var(--lh); padding: 0 10px; border-radius: 6px; cursor: text; }
+.smart-doc .sb { position: relative; margin: 0 -10px; padding: 0 10px; border-radius: 6px; cursor: text; }   /* 블록 사이 간격은 파일의 빈 줄만큼만 (.sb-gap) — 빈 줄이 없으면 바로 붙는다 */
 .smart-doc .sb-gap { cursor: text; border-radius: 6px; }
 .smart-doc .sb-gap:hover { background: var(--hover); }
 .smart-doc .sb:hover { background: var(--hover); }
@@ -1366,6 +1367,8 @@ a.hv-a:hover { text-decoration: underline; }
 .st-scope-d { display: flex; align-items: center; gap: 6px; font: 12px var(--mono); color: var(--fg2); padding: 2px 0 0 4px; }
 .st-scope-d span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-/* 보기와 스마트 편집이 같은 간격: 블록 사이 = 한 줄 높이 (--lh), 빈 줄이 더 있으면 줄 수만큼 (mdFinish 가 margin-top 으로).
+/* 보기와 스마트 편집이 같은 간격: 블록 사이 = 파일의 빈 줄 수만큼 (한 줄 = --lh). 빈 줄 하나가 기본이고, 없거나(바로 붙음) 더 있으면 mdFinish 가 margin-top 으로.
    .md .pre-wrap 같은 블록별 여백보다 이겨야 해서 파일 맨 끝에 둔다 */
-.md:not(.smart-doc) > * { margin-top: 0; margin-bottom: var(--lh); }
+.md:not(.smart-doc) > * { margin-top: 0; margin-bottom: 0; }
+.md:not(.smart-doc) > * + * { margin-top: var(--lh); }
+.md:not(.smart-doc) > :last-child { margin-bottom: var(--lh); }
