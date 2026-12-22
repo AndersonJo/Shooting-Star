@@ -134,6 +134,10 @@ const IGNORE = new Set(['.git', 'node_modules', '.DS_Store', '.venv', '__pycache
 // 파일 검색에서만 제외하는 빌드/캐시 폴더 (트리에는 그대로 보임)
 const SEARCH_IGNORE = new Set(['build', 'dist', 'target', 'out', '.gradle', '.idea', '.dart_tool', 'Pods', '.next', 'coverage', '.cache', '.pytest_cache', '.ruff_cache', '.mypy_cache', '.tox', 'venv', 'site-packages']);
 
+// 단, src 아래의 build·target 등은 소스 package 다 (예: src/main/java/com/x/build/Foo.java) → 검색에 넣는다
+const SRC_PKG = new Set(['build', 'dist', 'target', 'out']);
+const searchSkips = (name, parent) => SEARCH_IGNORE.has(name) && !(SRC_PKG.has(name) && parent.includes('src'));   // parent: 상위 폴더 이름들
+
 const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
@@ -310,7 +314,7 @@ async function walkAll(root, start = '', skip = null, limit = FILE_LIMIT) {   //
       for (const e of entries) {
         if (IGNORE.has(e.name) || e.isSymbolicLink()) continue;
         const r = rel ? rel + '/' + e.name : e.name;
-        if (e.isDirectory()) { if (!SEARCH_IGNORE.has(e.name) && !skip?.has(r)) next.push(r); }
+        if (e.isDirectory()) { if (!(SEARCH_IGNORE.has(e.name) && searchSkips(e.name, rel.split('/'))) && !skip?.has(r)) next.push(r); }
         else acc.push(r);
       }
     }));
@@ -603,7 +607,7 @@ async function writeAtomic(abs, buf) { // 쓰다 끊겨도 암호문이 깨지�
 // 검색 팝업은 디스크를 다시 훑지 않고 이 메모리 인덱스를 바로 쓴다.
 const INDEX_MAX_ROOTS = 4;
 const indexes = new Map(); // root → { set, arr, ready, truncated, building, watcher, pending, timer, ts }
-const isIgnoredRel = (rel) => rel.split('/').some((s) => IGNORE.has(s) || SEARCH_IGNORE.has(s));
+const isIgnoredRel = (rel) => rel.split('/').some((s, i, a) => IGNORE.has(s) || (SEARCH_IGNORE.has(s) && searchSkips(s, a.slice(0, i))));
 const indexFiles = (ix) => (ix.arr ||= [...ix.set]);
 const sseClients = new Map(); // root → Set(res) : 화면(EventSource) 연결
 function broadcast(root, paths) { // paths 가 비어 있으면 '전체 새로고침'
@@ -803,6 +807,20 @@ async function searchNode(root, o, signal) {
   return { results, matches, truncated, engine: 'node' };
 }
 
+// 인덱스에 든 src 아래 build·target 등 (맨 위 폴더만). rg 의 제외 규칙에 걸리므로 찾을 폴더로 직접 넘긴다
+function srcPkgDirs(root, dirs) {
+  const ix = indexes.get(root); if (!ix?.ready) return [];
+  if (ix.pkgArr !== indexFiles(ix)) {
+    const out = new Set();
+    for (const f of ix.arr) {
+      if (!f.includes('src/')) continue;
+      const a = f.split('/'); a.pop();
+      const i = a.findIndex((x) => SRC_PKG.has(x)); if (i > 0) out.add(a.slice(0, i + 1).join('/'));
+    }
+    ix.pkgArr = ix.arr; ix.pkgs = [...out];
+  }
+  return ix.pkgs.filter((d) => !dirs.length || dirs.some((x) => d.startsWith(x + '/')));   // 고른 폴더가 그 안이면 이미 직접 넘어간다
+}
 function searchRg(root, o, signal) {
   return new Promise((resolve, reject) => {
     const args = ['--json', '--hidden', '--max-filesize', '1M', o.cs ? '-s' : '-i'];
@@ -812,7 +830,7 @@ function searchRg(root, o, signal) {
     else for (const e of o.exts) args.push('-g', '*.' + e);
     // 제외 폴더는 맨 뒤에: rg 는 뒤에 온 -g 가 이긴다 — 앞에 두면 `*` 같은 마스크가 `!.git` 을 덮어써 .git/logs 등이 결과에 섞인다
     for (const d of [...IGNORE, ...SEARCH_IGNORE]) args.push('-g', '!' + d);
-    args.push('-e', o.q, '--', ...(o.dirs.length ? o.dirs : ['.']));
+    args.push('-e', o.q, '--', ...(o.dirs.length ? o.dirs : ['.']), ...srcPkgDirs(root, o.dirs));
     const child = spawn(RG, args, { cwd: root });
     const byPath = new Map(); let matches = 0, truncated = false, err = '', buf = '';
     const stop = () => { try { child.kill(); } catch {} };
@@ -895,6 +913,25 @@ async function findRepos(root) {
     try { const top = fs.realpathSync((await git(root, ['rev-parse', '--show-toplevel'])).trim()); if (top && !repos.includes(top)) repos.unshift(top); } catch {}
   }
   return repos.sort();
+}
+// 같은 repo 의 worktree 묶음: [{ main, trees }] (작업 폴더 기준 상대 경로, 작업 폴더 자신은 ''. 본래 repo 가 밖에 있으면 main 은 null)
+async function worktreesOf(root) {
+  const fam = new Map(), rel = (abs) => (abs === root ? '' : abs.startsWith(root + path.sep) ? abs.slice(root.length + 1).split(path.sep).join('/') : null);
+  const add = (main, tree) => { if (!fam.has(main)) fam.set(main, new Set()); const t = rel(tree); if (t !== null) fam.get(main).add(t); };
+  await Promise.all((await cachedRepos(root)).map(async (repo) => {
+    const g = path.join(repo, '.git');
+    try {
+      if ((await fsp.stat(g)).isFile()) { // worktree 의 .git 파일: 'gitdir: <본래 repo>/.git/worktrees/<이름>' (submodule 은 .git/modules/)
+        const dir = path.resolve(repo, (await fsp.readFile(g, 'utf8')).replace(/^gitdir:/, '').trim()), k = dir.lastIndexOf(path.join('.git', 'worktrees') + path.sep);
+        if (k > 0) add(dir.slice(0, k - 1), repo);
+        return;
+      }
+      for (const n of await fsp.readdir(path.join(g, 'worktrees'))) { // .claude/worktrees/ 처럼 숨은 폴더에 만든 것까지
+        try { const t = path.dirname((await fsp.readFile(path.join(g, 'worktrees', n, 'gitdir'), 'utf8')).trim()); if (fs.existsSync(t)) add(repo, t); } catch {}
+      }
+    } catch {}
+  }));
+  return [...fam].map(([m, t]) => ({ main: rel(m), trees: [...t].sort() })).filter((x) => x.trees.length);
 }
 async function gitRepoOf(root, p) {   // 요청의 repo(절대경로)가 이 워크스페이스의 repo 인지 확인
   if (!p || !path.isAbsolute(p)) throw httpError(400, 'bad repo');
@@ -1691,6 +1728,7 @@ async function api(req, res, url, root) {
       const n = Math.max(1, Math.min(50, Number(url.searchParams.get('n')) || 5));
       return send(res, 200, await recentDocs(root, ix, n));
     }
+    case 'GET /api/worktrees': return send(res, 200, await worktreesOf(root));
     case 'GET /api/index': {
       const ix = getIndex(root);
       return send(res, 200, { ready: ix.ready, building: !!ix.building, count: ix.set.size, truncated: ix.truncated, watching: !!ix.watcher, ts: ix.ts });

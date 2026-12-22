@@ -376,7 +376,7 @@ function tsHitsIn(q, scope) {   // scope 폴더 하위 전체에서 이름이 q 
   for (const d of dirs) cand.add(d + '/');
   for (const c of cand) {
     const isDir = c.endsWith('/'), path = isDir ? c.slice(0, -1) : c, m = matchFile(q, path);
-    if (!m || m.tier > 3) continue;   // 이름에서 일치한 것만 (경로 일치는 제외)
+    if (!m || !NAME_TIERS.has(m.tier)) continue;   // 이름에서 일치한 것만 (경로 일치는 제외)
     const b0 = path.lastIndexOf('/') + 1;
     hits.push({ p: path, dir: isDir, pos: m.pos.map((k) => k - b0) });
   }
@@ -1665,7 +1665,7 @@ function scopeMenu(rel) {
 }
 
 // ───────── 빠른 열기 (⌘P) ─────────
-const pal = { files: null, dirs: [], ts: 0, heads: null, headsTs: 0, withHeads: store.get('palHeads', true), loading: null, items: [], sel: 0, dir: '', scope: '', rels: null };
+const pal = { files: null, fset: new Set(), dset: new Set(), trees: [], at: null, dirs: [], ts: 0, heads: null, headsTs: 0, withHeads: store.get('palHeads', true), loading: null, items: [], sel: 0, dir: '', scope: '', rels: null };
 function openPalette() {
   closePicker(); if ($('#find') && !$('#find').hidden) closeFind();   // 떠 있는 패널은 하나만 (겹치면 뒤의 것이 키를 받는다)
   $('#palette').hidden = false; const inp = $('#pal-input'); inp.value = ''; inp.focus();
@@ -1679,12 +1679,17 @@ function loadPalFiles() {
     const s = await api('GET', 'index');
     const redraw = () => { if (!$('#palette').hidden) filterPalette($('#pal-input').value, true); };
     const jobs = [];
-    if (!(pal.files && s.ts === pal.ts && s.watching)) jobs.push(api('GET', 'files').then((r) => { pal.files = r; pal.dirs = dirsOf(r); pal.ts = s.ts; redraw(); }));
+    if (!(pal.files && s.ts === pal.ts && s.watching)) jobs.push(api('GET', 'files').then((r) => { setPalFiles(r); pal.ts = s.ts; redraw(); }),
+      api('GET', 'worktrees').then((r) => { setPalTrees(r); redraw(); }).catch(() => {}));
     if (pal.withHeads && !(pal.heads && s.ts === pal.headsTs && s.watching)) {
       jobs.push(api('GET', 'headings').then((r) => { pal.heads = r.map(([f, line, lv, t]) => ({ f, line, lv, t, tl: t.toLowerCase() })); pal.headsTs = s.ts; redraw(); }));
     }
     await Promise.all(jobs);
   })().catch(() => {}).finally(() => { pal.loading = null; });
+}
+function setPalFiles(files) {
+  pal.files = files; pal.dirs = dirsOf(files); pal.fset = new Set(files); pal.dset = new Set(pal.dirs); traitCache.clear();
+  unityRoots = files.filter((f) => ('/' + f).endsWith('/ProjectSettings/ProjectVersion.txt')).map((f) => f.slice(0, -'ProjectSettings/ProjectVersion.txt'.length));
 }
 const dirsOf = (files) => { // 파일이 (하위 포함) 들어 있는 폴더들 (인덱스는 파일만 담는다)
   const set = new Set();
@@ -1734,31 +1739,72 @@ function matchWords(ql, sl, off = 0) { // 띄어 쓴 낱말들이 이 순서로 
   for (const w of ws) { const k = sl.indexOf(w, p); if (k < 0) return null; pos.push(...rangeOf(off + k, w.length)); p = k + w.length; }
   return pos;
 }
-// md 제목 일치: 낱말 시작에서 이어 맞음(tier 0) > 낱말 중간에서 이어 맞음(1) > 낱말 순서 일치(2)
+// md 제목 일치: 낱말 시작에서 이어 맞음(tier 0) > 낱말 중간에서 이어 맞음(1) > 낱말 순서 일치(2) > 순서와 상관없이 낱말이 다 있음(3)
 function matchText(q, s) {
   const ql = q.toLowerCase().trim(), sl = s.toLowerCase(), i = sl.indexOf(ql);
   if (i >= 0) return { tier: i === 0 || /[\s\p{P}\p{S}]/u.test(sl[i - 1]) ? 0 : 1, pos: rangeOf(i, ql.length) };
-  const pos = matchWords(ql, sl); return pos && { tier: 2, pos };
+  const pos = matchWords(ql, sl); if (pos) return { tier: 2, pos };
+  const any = matchAnyOrder(ql, s, sl, 0); return any && { tier: 3, pos: any.pos };
 }
+const isSep = (c) => c === '_' || c === '-' || c === ' ' || c === '.';
+const isUp = (c) => c >= 'A' && c <= 'Z', isLowNum = (c) => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
+// 낱말이 시작하는 자리인가: 맨 앞 · 구분자(_ - . 공백) 뒤 · 대문자 시작(UserService 의 S, HTTPServer 의 S)
+const wordAt = (b, k) => k === 0 || isSep(b[k - 1]) || (isUp(b[k]) && (isLowNum(b[k - 1]) || (isUp(b[k - 1]) && k + 1 < b.length && b[k + 1] >= 'a' && b[k + 1] <= 'z')));
+// 구분자 차이를 무시한 일치: 'user_service' · 'user service' → UserService, 'user-service' → user_service (낱말 시작에서만)
+function matchCompact(ql, bl, b) {
+  const cq = ql.replace(/[\s_-]+/g, ''); if (cq.length < 3 || cq === ql) return null;
+  for (let i = 0; i < bl.length; i++) {
+    if (bl[i] !== cq[0] || !wordAt(b, i)) continue;
+    const pos = []; let k = i;
+    while (k < bl.length && pos.length < cq.length) { if (bl[k] === cq[pos.length]) pos.push(k++); else if (isSep(bl[k]) && bl[k] !== '.') k++; else break; }
+    if (pos.length === cq.length) return pos;
+  }
+  return null;
+}
+// 띄어 쓴 낱말들을 순서와 상관없이 (겹치지 않게, 긴 낱말부터, 낱말 시작 자리 우선). 이름에 없는 낱말은 폴더에서 찾되 하나는 이름에 있어야 한다
+function matchAnyOrder(ql, f, fl, b0) {
+  const ws = ql.split(/\s+/).filter(Boolean).sort((x, y) => y.length - x.length); if (ws.length < 2) return null;
+  const used = new Set(); let inName = 0, starts = true;
+  const put = (w, from, to) => {
+    let any = -1;
+    for (let k = fl.indexOf(w, from); k >= 0 && k + w.length <= to; k = fl.indexOf(w, k + 1)) {
+      if (rangeOf(k, w.length).some((x) => used.has(x))) continue;
+      if (k === from || fl[k - 1] === '/' || wordAt(f, k)) { any = -1; rangeOf(k, w.length).forEach((x) => used.add(x)); return true; }
+      if (any < 0) any = k;
+    }
+    if (any < 0) return false;
+    starts = false; rangeOf(any, w.length).forEach((x) => used.add(x)); return true;
+  };
+  for (const w of ws) { if (put(w, b0, fl.length)) inName++; else if (!put(w, 0, b0)) return null; }
+  if (!inName) return null;
+  return { tier: inName < ws.length ? 14 : starts ? 12 : 13, pos: [...used] };
+}
+const NAME_TIERS = new Set([0, 1, 2, 3, 4, 11, 12, 13]);   // 이름 안에서 끝난 일치
 function matchFile(q, f) {
   const ql = q.toLowerCase(), fl = f.toLowerCase(), b0 = f.lastIndexOf('/') + 1, bl = fl.slice(b0);
-  const range = (s, n) => Array.from({ length: n }, (_, k) => s + k);
+  const range = rangeOf;
   if (!ql.includes('/')) {
     const i = bl.indexOf(ql);
-    if (i === 0) return { tier: 0, pos: range(b0, ql.length) };
-    if (i > 0) return { tier: /[._\-\s]/.test(bl[i - 1]) ? 1 : 2, pos: range(b0 + i, ql.length) };
+    if (i === 0) return { tier: bl.length === ql.length || bl.lastIndexOf('.') === ql.length ? 11 : 0, pos: range(b0, ql.length) };   // 11: 이름(확장자는 빼도 됨)이 똑같음
+    const b = f.slice(b0);
+    if (i > 0) { // 여러 번 나오면 낱말 시작에 맞은 곳을 고른다
+      for (let k = i; k > 0; k = bl.indexOf(ql, k + 1)) if (wordAt(b, k)) return { tier: 1, pos: range(b0 + k, ql.length) };
+      return { tier: 2, pos: range(b0 + i, ql.length) };
+    }
+    const cp = matchCompact(ql, bl, b); if (cp) return { tier: 12, pos: cp.map((k) => k + b0) };
     if (ql.length >= 2) { // 단어 시작 글자 약어 매칭: uc → user_content, UC → UserContent (글자를 흩뿌려 맞추지 않음)
-      const hump = (k) => k === 0 || /[._\-\s]/.test(b[k - 1]) || (/[A-Z]/.test(b[k]) && /[a-z0-9]/.test(b[k - 1]));
-      const b = f.slice(b0), pos = []; let p = 0;
+      const pos = []; let p = 0;
       for (const ch of ql) {
         let k = p;
-        while (k < b.length && !(bl[k] === ch && (hump(k) || (pos.length && k === pos.at(-1) - b0 + 1)))) k++;
+        while (k < b.length && !(bl[k] === ch && ((pos.length && k === pos.at(-1) - b0 + 1) || wordAt(b, k)))) k++;
         if (k >= b.length) { pos.length = 0; break; }
         pos.push(b0 + k); p = k + 1;
       }
       if (pos.length === ql.length) return { tier: 3, pos };
     }
+    const any = matchAnyOrder(ql, f, fl, b0); if (any?.tier === 12) return any;
     const wp = matchWords(ql, bl, b0); if (wp) return { tier: 4, pos: wp };
+    if (any) return any;
   }
   if (/[^/]\/[^/]/.test(ql)) { // 폴더 경계에서 시작해 파일 이름까지 이어진 경로: 'b/c.java' → a/b/c.java (끝까지 같으면 7, 이름 앞부분까지면 8)
     const j = ('/' + fl).lastIndexOf('/' + ql);
@@ -1794,18 +1840,69 @@ function palPathQuery(q) {
   const s = cleanPath(q).replace(/\\/g, '/').replace(/^(\.{1,2}\/)+/, '').replace(/(:\d+){1,2}:?$|#L\d+(-L?\d+)?$/i, '');
   return /^\/[^/]+\/./.test(s) ? s.slice(1) : s;
 }
+// 검색어에서 찾을 이름과 갈 줄을 나눈다: 'a.py:12' · 'a.py:12:3' · 'a.py#L12' · Java 'at com.x.Foo.run(Foo.java:12)' · Python 'File "a.py", line 12' · Java 'import com.x.Foo;'
+function parsePalQuery(raw) {
+  let q = raw.trim(), m;
+  if ((m = q.match(/^File "(.+?)", line (\d+)/))) return { q: palPathQuery(m[1]), at: { line: +m[2] } };
+  if ((m = q.match(/\(([^()\s]+:\d+)\)$/))) q = m[1];
+  else if ((m = q.match(/^import\s+(?:static\s+)?([\w$.]+);?$/))) q = m[1];
+  if ((m = q.match(/^(.*?[^:\s]):(\d+)(?::(\d+))?:?$/) || q.match(/^(.*\S)#L(\d+)(?:-L?\d+)?$/i))) return { q: palPathQuery(cleanPath(m[1])), at: { line: Math.max(1, +m[2]), col: m[3] ? Math.max(0, m[3] - 1) : 0 } };
+  return { q: palPathQuery(q), at: null };
+}
 // 열어 둔 폴더(또는 검색 범위)의 이름부터 적은 경로에서 그 부분을 뗀 나머지: ~/projects 를 열고 'projects/a/b.java' → 'a/b.java'. 없으면 null
 function restUnder(base, q) {
   const b = '/' + base.toLowerCase().split('/').filter(Boolean).join('/'), ql = q.toLowerCase();
   for (let k = ql.lastIndexOf('/'); k > 0; k = ql.lastIndexOf('/', k - 1)) if (b.endsWith('/' + ql.slice(0, k))) return q.slice(k + 1) || null;
   return null;
 }
+// 테스트 파일인가 (이름: test_x · x_test · x.test · x.spec · XTest, 폴더: tests/ 등)
+const TEST_DIRS = new Set(['test', 'tests', '__tests__', 'spec', 'specs']), TEST_NAMES = new Set(['test', 'tests', 'conftest']);
+const CAMEL_TESTS = ['Test', 'Tests', 'Spec', 'TestCase', 'IT'];
+const TEST_HEADS = ['test_', 'test-', 'test.'], TEST_TAILS = ['_test', '-test', '.test', '_tests', '-tests', '.tests', '_spec', '-spec', '.spec'];
+function isTestPath(f) {
+  const dirs = f.split('/'), name = dirs.pop(), dot = name.lastIndexOf('.'), stem = dot > 0 ? name.slice(0, dot) : name, sl = stem.toLowerCase();
+  return TEST_NAMES.has(sl) || (stem.startsWith('Test') && isUp(stem[4] || '')) || TEST_HEADS.some((x) => sl.startsWith(x)) || TEST_TAILS.some((x) => sl.endsWith(x))
+    || CAMEL_TESTS.some((x) => stem.endsWith(x)) || dirs.some((d) => TEST_DIRS.has(d.toLowerCase()) || d.endsWith('Test') || d.endsWith('_tests'));
+}
+// 빌드·생성·외부 결과물인가 → 그 폴더 이름의 위치 [시작, 끝), 확장자로만 알 수 있으면 [], 아니면 null. (build·target 은 서버가 이미 뺐고, src 아래의 것은 소스 package)
+const GEN_DIRS = new Set(['generated', 'generated-sources', 'generated-test-sources', 'generated-src', '.pnpm-store', '.yarn', 'bower_components']);
+const OUT_DIRS = new Set(['build', 'target', 'dist', 'out', 'vendor']);
+const GEN_PAIRS = { bin: ['main', 'test', 'debug', 'release', 'generated-sources', 'generated-test-sources'], obj: ['debug', 'release'], 'web-inf': ['classes', 'lib'] };   // Eclipse·VS Code 의 Java 출력 bin/main 등 (bin/ 만으로는 스크립트 폴더일 수 있다)
+const GEN_EXT = new Set('class jar war ear pyc pyo o obj a so dylib dll pdb map meta bc gbc bhc'.split(' '));
+const GEN_TAILS = ['.min.js', '.min.css', '.g.dart', '.freezed.dart', '.pb.go', '_pb2.py', '_pb2_grpc.py', '_pb2.pyi'];
+let unityRoots = [];
+function genOf(f) {
+  for (const u of unityRoots) if (['Library/', 'Temp/', 'Builds/'].some((d) => f.startsWith(u + d))) return [u.length, f.indexOf('/', u.length)];   // Unity 가 만드는 폴더
+  const a = f.toLowerCase().split('/'), name = a.pop(); let off = 0, src = false;
+  for (let i = 0; i < a.length; i++) {
+    const d = a[i];
+    if (GEN_DIRS.has(d) || d.endsWith('.app') || (OUT_DIRS.has(d) && !src) || (Object.hasOwn(GEN_PAIRS, d) && !src && GEN_PAIRS[d].includes(a[i + 1]))) return [off, off + d.length];
+    if (d === 'src') src = true; off += d.length + 1;
+  }
+  return GEN_EXT.has(name.slice(name.lastIndexOf('.') + 1)) || GEN_TAILS.some((x) => name.endsWith(x)) ? [] : null;
+}
+const traitCache = new Map();   // 경로 → { test, gen, hidden: 숨은 폴더·파일 } (파일 목록을 새로 받으면 비운다)
+function traitsOf(f) { let t = traitCache.get(f); if (!t) traitCache.set(f, (t = { test: isTestPath(f), gen: genOf(f), hidden: f.startsWith('.') || f.includes('/.') })); return t; }
+// worktree: 같은 repo 를 여러 폴더에 펼쳐 둔 것. 지금 보는 쪽(없으면 본래 repo)에 같은 파일이 있으면 나머지는 사본으로 본다
+function setPalTrees(list) {
+  pal.trees = list.flatMap((x) => { const fam = { main: x.main, all: [...new Set([...(x.main === null ? [] : [x.main]), ...x.trees])] }; return fam.all.map((dir) => ({ dir, pre: dir && dir + '/', fam })); }).sort((a, b) => b.pre.length - a.pre.length);
+}
+function copyFinder(has, rels, dir) { // → (경로) => 사본이면 worktree 폴더의 위치 [시작, 끝), 아니면 null
+  if (!pal.trees.length) return () => null;
+  const treeOf = (p) => pal.trees.find((t) => p.startsWith(t.pre)), prime = new Map();
+  for (const p of [...(rels || []), state.active, dir]) { const t = p && treeOf(p + '/'); if (t && !prime.has(t.fam)) prime.set(t.fam, t.dir); }
+  return (f) => {
+    const t = treeOf(f); if (!t) return null;
+    const main = prime.get(t.fam) ?? t.fam.main ?? t.fam.all[0]; if (main === t.dir) return null;
+    return has((main && main + '/') + f.slice(t.pre.length)) ? [0, t.dir.length] : null;
+  };
+}
 function filterPalette(q, keepSel) {
   const pres = pal.rels ? pal.rels.map((r) => r + '/') : [''], preOf = (f) => pres.find((p) => f.startsWith(p)), inScope = (f) => preOf(f) !== undefined;
   const tabs = state.tabs.map((t) => t.path).filter((p) => !isMemo(p) && inScope(p));
   const rank = palRanker([...new Set([...palHistory(), ...tabs])]);
   const files = (pal.files || []).filter(inScope);
-  const pq = palPathQuery(q), rests = new Map(pres.map((p) => [p, restUnder(state.root + '/' + p, pq)]));
+  const { q: pq, at } = parsePalQuery(q), dotted = /^[\w$]+(\.[\w$]+){2,}$/.test(pq) ? pq.replace(/\./g, '/') : '', rests = new Map(pres.map((p) => [p, restUnder(state.root + '/' + p, pq)]));
   const match = (f) => { // 범위 폴더 이름 자체가 경로 일치로 잡히지 않도록 범위 아래 경로로만 비교
     const pre = preOf(f) || '', n = pre.length, sub = f.slice(n), rest = rests.get(pre);
     let m = matchFile(pq, sub);
@@ -1813,37 +1910,48 @@ function filterPalette(q, keepSel) {
       if (sub.toLowerCase().startsWith(rest.toLowerCase()) && !sub.includes('/', rest.length)) m = { tier: sub.length === rest.length ? 7 : 8, pos: rangeOf(0, rest.length) };
       else if ((m = matchFile(rest, sub))) m = { ...m, tier: 10 };
     }
-    return m && { ...m, pos: m.pos.map((p) => p + n) };
+    if (!m && dotted) m = matchFile(dotted, sub);   // com.x.Foo → com/x/Foo.java
+    return m && (n ? { ...m, pos: m.pos.map((p) => p + n) } : m);
   };
-  const byName = (a, b) => a.f.length - b.f.length || (a.f < b.f ? -1 : a.f > b.f ? 1 : 0) || (a.h?.line ?? 0) - (b.h?.line ?? 0);
+  const nameLen = (x) => x.f.length - x.f.lastIndexOf('/');
+  const byName = (a, b) => nameLen(a) - nameLen(b) || a.f.length - b.f.length || (a.f < b.f ? -1 : a.f > b.f ? 1 : 0) || (a.h?.line ?? 0) - (b.h?.line ?? 0);
+  const copyOf = copyFinder((p) => (pal.fset.has(p) || pal.dset.has(p)) && inScope(p), pal.rels, pal.dir), open = new Set(tabs);
+  // 뒤로 보낼 것: 결과물은 맨 아래, worktree 사본은 그 위. 경로로 그 폴더를 짚어 찾았거나(사본은 탭에 열려 있어도) 그대로 둔다
+  const sink = (f, pos) => {
+    const named = (r) => pq.includes('/') && r.length && pos.some((p) => p >= r[0] && p < r[1]);
+    const gen = traitsOf(f).gen; if (gen && !named(gen)) return 20;
+    const c = open.has(f) ? null : copyOf(f.endsWith('/') ? f.slice(0, -1) : f); return c && !named(c) ? 10 : 0;
+  };
   let res;
-  if (q) { // 단어 시작에 맞은 이름(tier 0·1)끼리는 가까운 파일을 먼저, 그보다 약한 일치는 tier 를 앞세운다
-    // 그룹 (작을수록 위): 이름 접두·단어 시작 0 · md 제목 낱말 시작 1 · 이름 부분 2 · 이름 약어 3 · md 제목 부분 3.5 · 이름 낱말 순서 4 · md 제목 낱말 순서 5 · 경로 6 · 경로 낱말 순서 7
+  if (pq) { // 일치 그룹 > 테스트·숨은 폴더(.x/)가 아닌 것 > 가까운 파일 순. 검색어에 test·spec 이 있으면 테스트 파일을, '.' 이 있으면 숨은 폴더를 내리지 않는다
+    const ql = pq.toLowerCase(), demote = !ql.includes('test') && !ql.includes('spec'), test = (f) => ((demote && traitsOf(f).test) || (!ql.includes('.') && traitsOf(f).hidden) ? 1 : 0);
+    // 그룹 (작을수록 위): 이름이 똑같음 -1 · 이름 접두 0 · 이름 단어 시작 0.3 · 구분자·순서만 다른 낱말들 0.4 · (이름에 낱말이 다 있음 4.3 · 이름+폴더에 나뉘어 있음 4.6) · md 제목 낱말 시작 1 · 이름 부분 2 · 이름 약어 3 · md 제목 부분 3.5 · 이름 낱말 순서 4 · md 제목 낱말 순서 5 · 경로 6 · 경로 낱말 순서 7
     // '/' 로 친 경로: 끝까지 같음 0 · 이름 앞부분까지 0.5 · 폴더를 건너뜀 0.7 · (경로 부분 6) · 건너뛰고 조각 중간 6.6
-    const FILE_G = [0, 0, 2, 3, 4, 6, 7, 0, 0.5, 0.7, 6.6], HEAD_G = [1, 3.5, 5];
-    res = files.map((f) => ({ f, m: match(f) })).filter((x) => x.m).map((x) => ({ ...x, g: FILE_G[x.m.tier], r: rank(x.f) }));
-    for (const d of pal.dirs) { // 폴더 이름: 같은 일치 단계의 파일 바로 뒤
+    const FILE_G = [0, 0.3, 2, 3, 4, 6, 7, 0, 0.5, 0.7, 6.6, -1, 0.4, 4.3, 4.6], HEAD_G = [1, 3.5, 5, 5.5];
+    res = files.map((f) => ({ f, m: match(f) })).filter((x) => x.m).map((x) => ({ ...x, g: FILE_G[x.m.tier] + sink(x.f, x.m.pos), t: test(x.f), r: rank(x.f) }));
+    for (const d of pal.dirs) { // 폴더 이름: 같은 일치 단계의 파일 바로 뒤. 이름이 똑같은 맨 위 폴더(repo 등)는 맨 앞
       if (!inScope(d)) continue;
-      const m = match(d); if (m) res.push({ f: d, d: true, m, g: FILE_G[m.tier] + 0.1, r: rank(d) });
+      const m = match(d); if (m) res.push({ f: d, d: true, m, g: (m.tier === 11 && !d.includes('/') ? -1.1 : Math.max(FILE_G[m.tier], 0) + 0.1) + sink(d + '/', m.pos), t: test(d + '/'), r: rank(d) });
     }
     if (pal.withHeads && pal.heads && q.trim().length >= 2) { // 한 글자로는 제목이 쏟아지므로 두 글자부터
       for (const h of pal.heads) {
         if (!inScope(h.f)) continue;
-        const m = matchText(q, h.t); if (m) res.push({ f: h.f, h, m, g: HEAD_G[m.tier], r: rank(h.f) });
+        const m = matchText(q, h.t); if (m) res.push({ f: h.f, h, m, g: HEAD_G[m.tier] + sink(h.f, []), t: test(h.f), r: rank(h.f) });
       }
     }
-    res = res.sort((a, b) => a.g - b.g || a.r - b.r || a.m.tier - b.m.tier || byName(a, b)).slice(0, 80);
-  } else { // 검색어가 없으면 가까운 파일부터, 남는 자리는 나머지 파일로
-    const near = [...new Set([...tabs, ...files.filter((f) => rank(f) < PAL_OTHER)])].map((f) => ({ f, r: rank(f), m: { pos: [] } }))
-      .sort((a, b) => a.r - b.r || byName(a, b)).slice(0, 80);
-    const seen = new Set(near.map((x) => x.f));
-    res = [...near, ...files.filter((f) => !seen.has(f)).slice(0, 80 - near.length).map((f) => ({ f, m: { pos: [] } }))];
+    res = res.sort((a, b) => a.g - b.g || a.t - b.t || a.r - b.r || a.m.tier - b.m.tier || byName(a, b)).slice(0, 80);
+  } else { // 검색어가 없으면 가까운 파일부터, 남는 자리는 나머지 파일로. 지금 보는 파일은 뺀다 → 열고 바로 Enter 면 직전 파일
+    const low = (x) => (x.r >= PAL_HERE && traitsOf(x.f).gen ? 1 : 0);
+    const near = [...new Set([...tabs, ...files.filter((f) => rank(f) < PAL_OTHER)])].filter((f) => f !== state.active).map((f) => ({ f, r: rank(f), m: { pos: [] } }))
+      .sort((a, b) => low(a) - low(b) || a.r - b.r || byName(a, b)).slice(0, 80);
+    const seen = new Set(near.map((x) => x.f)); res = near;
+    for (const f of files) { if (res.length >= 80) break; if (!seen.has(f) && f !== state.active && !traitsOf(f).gen) res.push({ f, m: { pos: [] } }); }
   }
   const key = (x) => (x.h ? x.f + '#' + x.h.line : x.d ? x.f + '/' : x.f);
   const cur = keepSel && pal.items[pal.sel] && key(pal.items[pal.sel]);   // 목록이 뒤에서 갱신돼도 고르던 항목은 유지
-  pal.items = res; pal.sel = cur ? Math.max(0, res.findIndex((x) => key(x) === cur)) : 0; drawPalette();
+  pal.at = at; pal.items = res; pal.sel = cur ? Math.max(0, res.findIndex((x) => key(x) === cur)) : 0; drawPalette();
 }
-function palOpen(x) { closePalette(); x.h ? openHeading(x.f, x.h) : x.d ? (dirGallery(x.f), revealInTree(x.f, true)) : openFile(x.f); }   // 폴더: 트리에서 누른 것과 같게 (갤러리 미리보기 탭 + 트리에서 펼쳐 선택)
+function palOpen(x) { closePalette(); x.h ? openHeading(x.f, x.h) : x.d ? (dirGallery(x.f), revealInTree(x.f, true)) : openFile(x.f, undefined, pal.at || undefined); }   // 폴더: 트리에서 누른 것과 같게 (갤러리 미리보기 탭 + 트리에서 펼쳐 선택)
 // md 제목으로 이동: 편집/분할이면 그 줄로, 보기/스마트 편집이면 그려진 제목으로 스크롤
 async function openHeading(f, h) {
   await openFile(f);
@@ -1880,7 +1988,7 @@ function drawPalette() {
         el('span', { className: 'pd', textContent: f }))
       : el('li', { className: i === pal.sel ? 'sel' : '', title: f },
         el('span', { className: 'ico k-' + kind, textContent: iconOf(f) }),
-        el('span', { className: 'pn' }, part(f.slice(b0), b0)),
+        el('span', { className: 'pn' }, part(f.slice(b0), b0), pal.at ? el('span', { className: 'pal-ln', textContent: ':' + pal.at.line }) : ''),
         el('span', { className: 'pd' }, part(f.slice(0, Math.max(b0 - 1, 0)), 0)));
     li.onclick = () => palOpen(pal.items[i]);
     return li;
@@ -1889,7 +1997,8 @@ function drawPalette() {
 }
 const closePalette = () => { $('#palette').hidden = true; };
 $('#pal-input').oninput = (e) => {
-  if (looksAbsPath(e.target.value)) { const v = e.target.value; closePalette(); openPicker('file', v, e.inputType === 'insertFromPaste'); return; }   // 절대경로·file:// → 경로로 열기 (폴더를 붙여넣었으면 갤러리)
+  const inRoot = parsePalQuery(e.target.value).at && cleanPath(e.target.value).startsWith(state.root + '/');   // 작업 폴더 안의 '경로:줄' 은 여기서 찾아 그 줄로
+  if (looksAbsPath(e.target.value) && !inRoot) { const v = e.target.value; closePalette(); openPicker('file', v, e.inputType === 'insertFromPaste'); return; }   // 절대경로·file:// → 경로로 열기 (폴더를 붙여넣었으면 갤러리)
   filterPalette(e.target.value);
 };
 $('#pal-input').onkeydown = (e) => {
@@ -2475,7 +2584,14 @@ function marked_(text, ranges, shift = 0) { // 일치 구간을 <mark> 로 감�
   }
   f.append(text.slice(p)); return f;
 }
+// 내용 검색 결과 순서: 검색 범위 폴더 > 나머지 > worktree 사본 > 결과물, 각각 안에서 테스트는 뒤로 (그다음은 서버가 준 경로 순)
+function orderFound(results) {
+  const paths = new Set(results.map((x) => x.path)), copyOf = copyFinder((p) => paths.has(p), ff.rels, ff.dir), prio = ff.rels ? () => true : relsIn(prioRels());
+  const key = new Map(results.map((x) => { const t = traitsOf(x.path); return [x, (t.gen ? 8 : copyOf(x.path) ? 4 : 0) + (prio(x.path) ? 0 : 2) + (t.test ? 1 : 0)]; }));
+  return [...results].sort((a, b) => key.get(a) - key.get(b));
+}
 function renderFind(r, ms) {
+  r.results = orderFound(r.results);
   ff.items = []; ff.sel = -1; const list = $('#ff-list'); const frag = document.createDocumentFragment();
   for (const file of r.results) {
     const b0 = file.path.lastIndexOf('/') + 1, kind = kindOf(file.path);
