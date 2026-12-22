@@ -5501,7 +5501,7 @@ function smartEditor(t) {
     if (/(^|\n)[ \t]*(?:[-*+]|\d+[.)])(?: \[[ xX]\])?$/.test(body)) body += ' ';   // 내용 없는 마지막 항목은 '- ' 의 공백을 남긴다 ('-' 만 남으면 윗줄의 제목 밑줄(setext)이 된다)
     if (sub?.para) {   // 문단의 한 줄만 바꾸고 나머지 줄은 그대로
       const v = body.replace(/\s+$/, '');
-      if (sub.split) return sub.pre + sub.post;   // 빈 줄에서 Enter: 그 빈 줄이 문단을 나눈다
+      if (sub.split) return sub.pre + '\n' + sub.post;   // 빈 줄에서 Enter: 그 빈 줄이 문단을 나누고, 그 아래에 새 빈 줄
       if (sub.joinPrev) return sub.pre.replace(/\n$/, '') + v + sub.post;   // 줄 맨 앞 Backspace: 윗줄에 붙인다
       if (sub.breakBefore) return sub.pre + '\n' + v + sub.post;   // 줄 맨 앞 Enter: 위에 빈 줄 (문단 나누기)
       if (!sub.virtual && v === sub.shown.replace(/\s+$/, '')) return sub.R;
@@ -5525,6 +5525,7 @@ function smartEditor(t) {
       }).join('\n') + sub.tail + sub.post;
     }
     if (!body.trim()) return '';
+    if (blocks[i].gap) { const { lead, trail } = gapPads(i, body); return '\n'.repeat(lead) + body + '\n'.repeat(trail); }
     const tail = tailOf(blocks[i].raw), next = blocks[i + 1];
     return body + tail + (!tail && next && next.type !== 'space' ? '\n\n' : '');
   };
@@ -5542,14 +5543,15 @@ function smartEditor(t) {
     if (editIdx < 0) return { shift: 0, last: -1 };
     const i = editIdx, ta = doc.querySelector('.sb-ta'); editIdx = -1; if (!ta) { sub = null; return { shift: 0, last: i }; }
     const raw = rawFor(i, ta.value), old = blocks[i];
-    lastLine = lineNo(i) + (sub ? (sub.para ? sub.k - (sub.virtual && !ta.value.trim() ? 1 : 0) : nls(sub.pre)) : Math.max(0, nls(ta.value.replace(/\s+$/, ''))));
+    lastLine = lineNo(i) + leadOf(i, ta.value) + (sub ? (sub.para ? sub.k - (sub.virtual && !ta.value.trim() ? 1 : 0) : nls(sub.pre)) : Math.max(0, nls(ta.value.replace(/\s+$/, ''))));
     sub = null;
     if (raw === old.raw && !old.fresh) return { shift: 0, last: i };
     if (!raw && old.gap) { // 새로 연 줄을 비운 채 떠남: 열면서 더한 줄바꿈을 빼 원래대로 (gap.top: 위 블록 끝에, gap.pad: 아래 빈 줄 앞에 더한 수)
       const lo = blocks[i - 1], hi = blocks[i + 1]; let cut = 1;
       if (hi?.type === 'space') { hi.raw = hi.raw.slice(old.gap.pad); if (!hi.raw || lo?.type === 'space') { if (lo?.type === 'space') lo.raw += hi.raw; cut = 2; } }
       if (lo && lo.type !== 'space') { let n = old.gap.top, r = lo.raw; while (n-- > 0 && r.endsWith('\n')) r = r.slice(0, -1); if (r !== lo.raw) blocks[i - 1] = { ...lo, raw: r }; }
-      blocks.splice(i, cut); changed(); return { shift: -cut, last: i - 1 };
+      blocks.splice(i, cut); if (toContent(src()) !== t.content || src() !== hist[hpos]) changed();   // 빈 줄을 지나가기만 했으면 저장할 것도 없다
+      return { shift: -cut, last: i - 1 };
     }
     if (!raw && old.fresh) { // 비어 있는 채로 만든 새 블록을 버리면 같이 추가했던 빈 줄도 정리
       const lo = blocks[i - 1]?.added ? 1 : 0, hi = blocks[i + 1]?.added ? 1 : 0;
@@ -5581,13 +5583,16 @@ function smartEditor(t) {
   const follows = (b) => !!b && (b.type === 'heading' || b.type === 'code' || b.type === 'hr' || (b.type === 'paragraph' && breaksOn()));
   const precedes = (b) => !!b && (b.type === 'list' || b.type === 'blockquote' || (b.type === 'paragraph' && breaksOn()) || (b.type === 'heading' && b.raw.trimStart()[0] === '#') || (b.type === 'code' && b.tok?.codeBlockStyle !== 'indented'));
   // 블록 i (-1 = 문서 맨 앞) 아래에 새 문단을 열고 그 인덱스를 반환. top: 위 블록 끝에서 몇 번째 줄인가 (1 = 바로 아랫줄, 2 = 빈 줄 하나 띄우고 …), bottom: 아래 블록과의 줄바꿈 수 (최소)
-  // consume: 그 자리의 빈 줄을 쓴다 (빈 줄 클릭 — 아래 글이 밀리지 않는다) / 아니면 줄을 새로 더한다 (Enter). 마크다운이 빈 줄을 요구하는 곳(목록 아래 등)은 모자란 만큼 더한다. body: 새 문단의 처음 글
-  function openBelow(i, { top = 1, bottom = 1, consume = false, body = '' } = {}) {
+  // consume: 그 자리의 빈 줄을 쓴다 / 아니면 줄을 새로 더한다 (Enter). 마크다운이 빈 줄을 요구하는 곳(목록 아래 등)은 모자란 만큼 더한다. body: 새 문단의 처음 글
+  // exact: 파일에 있는 빈 줄을 그대로 연다 (클릭·↑↓). 아무것도 더하지 않으니 화면도 파일도 그대로이고, 필요한 빈 줄은 글을 쓴 뒤에 더한다 (gapPads)
+  function openBelow(i, { top = 1, bottom = 1, consume = false, exact = false, body = '' } = {}) {
     const A = i >= 0 ? blocks[i] : null; let q = i + 1, ws = A ? tailOf(A.raw) : '';
     while (q < blocks.length && blocks[q].type === 'space') ws += blocks[q++].raw;
     const next = blocks[q] || null, total = nls(ws);
+    if (exact) { consume = true; bottom = 0; } else {
     top = A ? Math.max(top, follows(A) ? 1 : 2) : consume ? Math.max(0, top) : 0;
     bottom = next ? Math.max(bottom, precedes(next) ? 1 : 2) : total ? 1 : 0;   // 문서 끝: 파일이 줄바꿈으로 끝났으면 새 줄 뒤에도 둔다
+    }
     let lo = '\n'.repeat(top), rest = ws, extra = top;
     if (consume) { let cut = 0, c = 0; for (; c < top && c < total; c++) cut = ws.indexOf('\n', cut) + 1; extra = top - c; lo = ws.slice(0, cut) + '\n'.repeat(extra); rest = ws.slice(cut); }
     const pad = Math.max(0, bottom - nls(rest));
@@ -5597,12 +5602,64 @@ function smartEditor(t) {
     blocks.splice(i + 1, q - i - 1, ...ins);
     return i + 1 + ins.indexOf(fresh);
   }
-  function editGap(i, line) { // 빈 줄 클릭: 그 줄에서 바로 입력을 시작한다 (line: 그 블록 아래 빈 줄들 중 몇 번째)
-    const prev = editIdx, above = prev >= 0 && prev === i && blocks[i].fresh ? gapAbove(i).n + 1 : 0, r = commitEdit();
+  // 글 a 바로 아랫줄에 글 b 를 빈 줄 없이 써도 되는가 (a 가 그대로이고 b 도 따로 읽히는가). 문단+문단, 목록+목록처럼 이어지는 것은 그대로 이어 쓰는 것이라 괜찮다
+  const solid = (raw) => lexFrag(raw).filter((b) => b.type !== 'space');
+  function sits(a, b) {
+    a = a.trimEnd(); b = b.trim(); if (!a || !b) return true;
+    const A = solid(a), B = solid(b), re = solid(a + '\n' + b), x = A[A.length - 1], y = B[0]; if (!x || !y) return true;
+    if (re.length === A.length + B.length && [...A, ...B].every((o, m) => o.type === re[m].type)) return true;
+    return re.length === A.length + B.length - 1 && x.type === y.type && (x.type === 'list' || x.type === 'blockquote' || (x.type === 'paragraph' && breaksOn())) && re[A.length - 1].type === x.type;
+  }
+  function gapPads(i, body) { // 새로 연 줄 i 에 body 를 쓸 때 앞뒤에 모자란 빈 줄 (lead: 위, trail: 아래)
+    const { n, p } = gapAbove(i); let q = i + 1, below = 0;
+    while (q < blocks.length && blocks[q].type === 'space') below += nls(blocks[q++].raw);
+    const next = blocks[q];
+    return { lead: p >= 0 && n < 1 && !sits(blocks[p].raw, body) ? 1 : 0, trail: next ? Math.max(0, (below > 1 || sits(body, next.raw) ? 1 : 2) - below) : 0 };
+  }
+  const leadOf = (i, value) => (blocks[i].gap && value.trim() ? gapPads(i, value.replace(/\s+$/, '')).lead : 0);
+  const backToBlock = (i) => { while (i >= 0 && blocks[i].type === 'space') i--; return i; };
+  const nextBlock = (i) => { i++; while (i < blocks.length && blocks[i].type === 'space') i++; return i < blocks.length ? i : -1; };
+  function editGap(i, line) { // 블록 i 아래의 line 번째 빈 줄을 그 자리에서 편집한다
+    const prev = editIdx, here = prev >= 0 && prev === i && blocks[i].fresh ? gapAbove(i).n + 1 - blocks[i].gap?.top : 0, r = commitEdit();
     if (prev >= 0 && i > prev) i += r.shift;
-    else if (prev >= 0 && i === prev) { if (r.shift < 0) line += above; i = r.last; }   // 비어 있던 새 문단 아래를 눌렀다: 합쳐진 빈 줄 기준으로
-    while (i >= 0 && blocks[i].type === 'space') i--;
-    startEdit(openBelow(i, { top: line + (i >= 0 ? 1 : 0), consume: true }), 0);
+    else if (prev >= 0 && i === prev) { if (r.shift < 0) line += here || 0; i = r.last; }   // 비워 둔 줄 아래를 눌렀다: 그 줄도 같은 빈 줄들 중 하나다
+    i = backToBlock(i);
+    const { n } = gapBelow(i);
+    if (line >= n) { const q = nextBlock(i); if (q >= 0) return editStart(q); line = n - 1; }   // 새 줄을 거두면서 그 아래 빈 줄도 없어졌다
+    if (line < 0) return editEnd(i);
+    startEdit(openBelow(i, { top: line + (i >= 0 ? 1 : 0), exact: true }), 0);
+  }
+  function editEnd(i) { // 블록 i 의 마지막 줄 끝에 커서
+    const ls = blocks[i].raw.replace(/\s+$/, '').split('\n'), no = lineNo(i) + ls.length - 1; normalize(); editLine(no, ls[ls.length - 1].length);
+  }
+  function editStart(i) { const no = lineNo(i), m = blocks[i].type === 'list' ? /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/.exec(blocks[i].raw)?.[0].length || 0 : 0; normalize(); editLine(no, m); }   // 블록 i 의 첫 줄 맨 앞(목록은 기호 뒤)에 커서
+  // 블록 i 아래의 m 번째 빈 줄을 파일에서 지운다. 마지막 빈 줄이면 위아래가 붙는데, 그러면 표·코드 등이 깨지는 사이는 지우지 않는다 (false)
+  function cutBlank(i, m) {
+    const A = i >= 0 ? blocks[i] : null; let q = i + 1, ws = A ? tailOf(A.raw) : '';
+    while (q < blocks.length && blocks[q].type === 'space') ws += blocks[q++].raw;
+    const parts = ws.split('\n'), n = parts.length - (A ? 2 : 1), next = blocks[q]; if (m < 0 || m >= n) return false;
+    let redo = null;
+    if (n === 1 && A && next && !sits(A.raw, next.raw)) {
+      if (next.type === 'hr' && next.raw.trim()[0] === '-') { redo = { ...lexFrag(next.raw.replace(/-/g, '*'))[0] }; if (!sits(A.raw, redo.raw)) return false; }   // 글 바로 아래의 '---' 는 제목 밑줄이 된다 → 같은 구분선인 '***' 로
+      else if (!(next.type === 'paragraph' && ['list', 'blockquote', 'paragraph'].includes(A.type))) return false;   // 목록·인용 아래의 글은 그 항목의 다음 줄이 된다
+    }
+    parts.splice(A ? m + 1 : m, 1); ws = parts.join('\n');
+    if (redo) blocks[q] = redo;
+    if (A) { blocks[i] = { ...A, raw: A.raw.trimEnd() + ws }; blocks.splice(i + 1, q - i - 1); } else blocks.splice(0, q, ...(ws ? [{ type: 'space', raw: ws, tok: null }] : []));
+    return true;
+  }
+  function dropLine(dir) { // 비어 있는 줄에서 Backspace(-1) / Delete(1): 그 줄을 지우고 윗줄 끝 / 아랫줄 앞으로. 일반 편집기와 같다
+    const cur = blocks[editIdx], extra = cur.gap.top, m = gapAbove(editIdx).n - extra; doc.querySelector('.sb-ta').value = '';
+    const i = backToBlock(commitEdit().last);
+    if (!extra && cutBlank(i, m)) changed();   // extra: Enter 로 방금 연 줄이라 거두기만 하면 된다
+    const { n } = gapBelow(i), q = nextBlock(i);
+    if (dir < 0 && m > 0) return editGap(i, m - 1);
+    if (dir < 0 && i >= 0) return editEnd(i);
+    const at = Math.max(0, m + (extra ? 1 : 0));
+    if (at < n) return editGap(i, at);
+    if (q >= 0) return editStart(q);
+    if (i >= 0) return editEnd(i);
+    render();
   }
   // 빈 줄 없이 붙어 있는 블록들은 함께 다시 읽는다 — 바로 윗줄·아랫줄에 쓴 글은 마크다운에서 같은 문단·목록이 되기도 한다 (보기·저장한 파일과 같게). 바뀐 것이 있으면 true
   function normalize() {
@@ -5708,7 +5765,7 @@ function smartEditor(t) {
       if (b.type === 'space') return;
       els.push(blockEl(b, i));
       const { n } = gapBelow(i);
-      if (n > 0 && i < blocks.length - 1) els.push(gapEl(i, n));   // 블록 사이의 빈 줄은 파일에 있는 수만큼만 보여준다 (누르면 그 줄에 입력, 없으면 바로 붙는다)
+      if (n > 0) els.push(gapEl(i, n));   // 블록 사이의 빈 줄은 파일에 있는 수만큼만 보여준다 (누르면 그 줄에 입력, 없으면 바로 붙는다)
     });
     const has = blocks.some((b) => b.type !== 'space');
     const tail = el('div', { className: 'sb-tail', textContent: has ? '＋ 여기를 눌러 문단 추가' : '클릭해서 입력을 시작하세요…  (## 제목 · - 목록 · 이미지는 붙여넣기)' });
@@ -5765,8 +5822,11 @@ function smartEditor(t) {
         const rel = no - line, lines = raw.split('\n'), its = listItems(blocks[j]); let k = -1;
         if (its) its.forEach((x, m) => { if (nls(raw.slice(0, x.a)) <= rel) k = m; });
         if (!its && paraLines(blocks[j])) return startEdit(j, col, rel);
-        const ind = /^[ \t]*/.exec(lines[rel] || '')[0].length;
-        return startEdit(j, k >= 0 ? Math.max(0, col - ind) : lines.slice(0, rel).join('\n').length + (rel ? 1 : 0) + col, k);
+        if (k >= 0) {   // 입력창에는 항목의 들여쓰기를 뺀 글이 보인다
+          const r0 = nls(raw.slice(0, its[k].a)), ind = /^[ \t]*/.exec(lines[r0])[0], cutInd = (l) => (l.startsWith(ind) ? ind.length : /^[ \t]*/.exec(l)[0].length);
+          return startEdit(j, lines.slice(r0, rel).reduce((a, l) => a + l.length - cutInd(l) + 1, 0) + Math.max(0, col - cutInd(lines[rel])), k);
+        }
+        return startEdit(j, lines.slice(0, rel).join('\n').length + (rel ? 1 : 0) + col, k);
       }
       line += nls(raw);
     }
@@ -5789,18 +5849,14 @@ function smartEditor(t) {
     while (p >= 0 && blocks[p].type === 'space') { const c = nls(blocks[p].raw); if (c && sp < 0) sp = p; n += c; p--; }
     return { n: n + (p >= 0 ? nls(tailOf(blocks[p].raw)) - 1 : 0), sp, p };
   }
-  function staysApart(p, value) { // 앞 블록 p 와 편집 중인 블록 사이의 마지막 빈 줄을 지워도 두 블록이 그대로인가 (아니면 합쳐진다: 문단+문단, 목록 아래의 글 등)
-    const body = rawFor(editIdx, value).trimEnd(), pb = blocks[p].raw.trimEnd();
-    if (!body) return follows(blocks[p]);
-    const solid = (x) => x.filter((b) => b.type !== 'space'), re = solid(lexFrag(pb + '\n' + body)), own = solid(lexFrag(body));
-    return re.length === own.length + 1 && re[0].type === blocks[p].type && re[0].raw.trimEnd() === pb && own.every((b, m) => b.type === re[m + 1].type);
-  }
+  const staysApart = (p, value) => { const a = blocks[p], b = blocks[editIdx], v = value.trim(); return !v || (sits(a.raw, v) && !(a.type === 'paragraph' && !b.gap && b.type === 'paragraph')); };   // 앞 블록 p 와의 마지막 빈 줄을 지워도 편집 중인 블록이 따로 남는가 (아니면 합치기로)
   function blankLine(add) { // 편집 중 블록 위에 빈 줄을 하나 넣거나(Enter) 빼고(Backspace) 계속 편집한다. 파일에도 그대로 '\n' 하나. 마지막 빈 줄까지 지우면 위 블록 바로 아랫줄에 붙는다
     const ta = doc.querySelector('.sb-ta'), v = ta.value, s = ta.selectionStart, { n, sp, p } = gapAbove(editIdx), cur = blocks[editIdx];
     const drop = (raw, at) => raw.slice(0, at) + raw.slice(at + 1);
     if (add) {
       if (sp >= 0) { blocks[sp].raw += '\n'; blocks[sp].added = false; }   // 새 블록을 비운 채 떠나도 이 빈 줄은 남는다
       else { blocks.splice(editIdx, 0, { type: 'space', raw: '\n', tok: null }); editIdx++; }
+      if (cur.gap) cur.gap.top = cur.gap.pad = 0;   // 빈 줄에서 다시 Enter: 이제 모두 진짜 빈 줄이다
     } else {
       if (n <= 0 || (n === 1 && p >= 0 && !staysApart(p, v))) return false;   // 붙이면 합쳐지는 사이는 합치기(mergePrev)로
       if (sp < 0) { const b = blocks[p]; blocks[p] = { ...b, raw: drop(b.raw, b.raw.lastIndexOf('\n')) }; if (cur.gap?.top) cur.gap.top--; }   // 목록·제목은 뒤의 빈 줄을 자기 raw 에 갖고 있다
@@ -5820,20 +5876,57 @@ function smartEditor(t) {
     const i = editIdx; let j = i - 1; while (j >= 0 && blocks[j].type === 'space') j--; if (j < 0) return false;
     const prevBody = blocks[j].raw.replace(/\s+$/, ''), cur = ta.value.replace(/\s+$/, '');
     const tail = tailOf(blocks[i].raw), next = blocks[i + 1];   // 합친 블록 뒤의 간격은 지금 블록의 것. 두 블록 사이에 있던 빈 줄은 없앤다 (남겨 두면 합칠 때마다 빈 줄이 늘어난다)
-    const asLine = !!cur && breaksOn() && blocks[j].type === 'paragraph' && blocks[i].type === 'paragraph';   // 문단끼리는 사이의 빈 줄만 지워 한 문단의 다음 줄이 된다 (보이는 그대로 한 줄 위로)
-    if (!cur && blocks[i].gap) { ta.value = ''; commitEdit(); }   // 비어 있는 새 줄: 그 줄만 없앤다 (열면서 더한 줄바꿈도 같이)
-    else { editIdx = -1; blocks.splice(j, i - j + 1, ...lexFrag(prevBody + (asLine ? '\n' : '') + cur + tail + (!tail && next && next.type !== 'space' ? '\n\n' : ''))); changed(); }
-    const pl = prevBody.split('\n');
-    if (asLine && paraLines(blocks[j])) startEdit(j, 0, pl.length); else if (paraLines(blocks[j])) startEdit(j, pl[pl.length - 1].length, pl.length - 1); else startEdit(j, prevBody.length);
+    if (blocks[j].type === 'hr' || blocks[j].type === 'code' || blocks[j].type === 'table' || blocks[j].type === 'html' || !['paragraph', 'heading'].includes(blocks[i].type)) {   // 이어 쓰면 깨지는 사이: 구분선은 지우고, 나머지는 커서만 위로
+      commitEdit(); if (blocks[j].type !== 'hr') { editEnd(j); return true; }
+      const rest = tailOf(blocks[j].raw).replace(/\n/, ''), up = backToBlock(j - 1); blocks.splice(j, 1, ...(rest ? [{ type: 'space', raw: rest, tok: null }] : [])); changed(); const q = nextBlock(up); if (q >= 0) editStart(q); else render(); return true;
+    }
+    const asLine = !!cur && breaksOn() && gapAbove(i).n > 0 && ['paragraph', 'list', 'blockquote'].includes(blocks[j].type) && blocks[i].type === 'paragraph';   // 문단끼리는 사이의 빈 줄만 지워 한 문단의 다음 줄이 된다 (보이는 그대로 한 줄 위로)
+    { editIdx = -1; blocks.splice(j, i - j + 1, ...lexFrag(prevBody + (asLine ? '\n' : '') + cur + tail + (!tail && next && next.type !== 'space' ? '\n\n' : ''))); changed(); }
+    const pl = prevBody.split('\n'), no = lineNo(j) + pl.length; normalize();
+    if (asLine) editLine(no, 0); else editLine(no - 1, pl[pl.length - 1].length);
     return true;
   }
+  // 커서의 화면 위치: 입력창과 같은 모양의 글을 겹쳐 그려 글자 자리를 잰다 (자동으로 접힌 줄까지 한 줄로 세려고)
+  function measure(ta, fn) {
+    const cs = getComputedStyle(ta), m = el('div'), r = document.createRange(), node = document.createTextNode(ta.value + '\u200b');
+    for (const k of ['fontStyle', 'fontWeight', 'fontSize', 'fontFamily', 'letterSpacing', 'lineHeight', 'paddingTop', 'paddingLeft', 'paddingRight', 'tabSize', 'whiteSpace', 'wordBreak', 'overflowWrap']) m.style[k] = cs[k];
+    Object.assign(m.style, { position: 'fixed', left: '0', top: '0', visibility: 'hidden', boxSizing: 'border-box', width: ta.getBoundingClientRect().width + 'px' });
+    m.append(node); document.body.append(m); const x0 = ta.getBoundingClientRect().left, lh = parseFloat(cs.lineHeight) || 24;
+    const at = (p) => { r.setStart(node, p); r.setEnd(node, p + 1); const all = r.getClientRects(), b = all[all.length - 1] || r.getBoundingClientRect(); return { x: x0 + b.left, y: b.top + b.height / 2 }; };
+    try { return fn(at, lh); } finally { m.remove(); }
+  }
+  let goalX = null;   // ↑/↓ 를 이어서 누르는 동안 지키는 가로 위치 (짧은 줄·빈 줄을 지나도 원래 자리로)
+  const caretRow = (ta) => measure(ta, (at, lh) => { const c = at(ta.selectionStart), a = at(0), z = at(ta.value.length); return { x: c.x, top: c.y - a.y < lh / 2, bottom: z.y - c.y < lh / 2 }; });
+  function land(dir) { // 옮겨 간 입력창의 첫 줄(↓) / 마지막 줄(↑)에서 goalX 에 가장 가까운 자리에 커서
+    const ta = doc.querySelector('.sb-ta'); if (!ta || goalX == null) return;
+    const p = measure(ta, (at, lh) => {
+      const n = ta.value.length, y = at(dir > 0 ? 0 : n).y; let best = dir > 0 ? 0 : n, d = Infinity;
+      for (let q = dir > 0 ? 0 : n; q >= 0 && q <= n; q += dir) { const c = at(q); if (Math.abs(c.y - y) > lh / 2) break; const e = Math.abs(c.x - goalX); if (e < d) { d = e; best = q; } }
+      return best;
+    });
+    ta.setSelectionRange(p, p);
+  }
   function neighbor(dir) {
-    if (sub) { const n = itemsCount(blocks[editIdx]), k = sub.virtual && dir > 0 ? sub.k : sub.k + dir; if (k >= 0 && k < n) return startEdit(editIdx, dir < 0 ? 'end' : 'start', k); }   // 목록·문단 안에서는 위아래 항목·줄로
-    let j = editIdx + dir; while (j >= 0 && j < blocks.length && blocks[j].type === 'space') j += dir;
-    // 화면에 보이는 빈 줄(sb-gap)이 있으면 건너뛰지 않고 한 줄씩 지나간다
-    if (dir < 0) { const { n } = gapAbove(editIdx); if (n > 0) return editGap(j, n - 1); }
-    else if (editIdx < blocks.length - 1 && gapBelow(editIdx).n > 0) return editGap(editIdx, 0);
-    if (j >= 0 && j < blocks.length) startEdit(j, dir < 0 ? 'end' : 'start', dir < 0 ? Infinity : 0);
+    const go1 = () => {
+      if (sub) { const n = itemsCount(blocks[editIdx]), k = sub.virtual && dir > 0 ? sub.k : sub.k + dir; if (k >= 0 && k < n) return startEdit(editIdx, dir < 0 ? 'end' : 'start', k); }   // 목록·문단 안에서는 위아래 항목·줄로
+      let j = editIdx + dir; while (j >= 0 && j < blocks.length && blocks[j].type === 'space') j += dir;
+      // 화면에 보이는 빈 줄(sb-gap)이 있으면 건너뛰지 않고 한 줄씩 지나간다
+      if (dir < 0) { const { n } = gapAbove(editIdx), extra = blocks[editIdx].gap?.top && !doc.querySelector('.sb-ta').value.trim() ? blocks[editIdx].gap.top - 1 : 0; if (n - extra > 0) return editGap(j, n - extra - 1); }
+      else if (gapBelow(editIdx).n > 0) return editGap(editIdx, 0);
+      if (j >= 0 && j < blocks.length) startEdit(j, dir < 0 ? 'end' : 'start', dir < 0 ? Infinity : 0);
+    };
+    go1(); land(dir);
+  }
+  function deleteNext() { // 줄 끝에서 Delete: 아래의 빈 줄을 하나 지우고, 없으면 아랫줄을 끌어올린다 (아랫줄 맨 앞의 Backspace 와 같다)
+    if (sub && sub.k < itemsCount(blocks[editIdx]) - 1) {
+      if (!sub.para) return false;
+      const i = editIdx, k = sub.k; startEdit(i, 0, k + 1); if (sub?.para && sub.k > 0) { const i0 = editIdx, k0 = sub.k, col = sub.pre.replace(/\n$/, '').split('\n').pop().length; sub.joinPrev = true; commitEdit(); startEdit(i0, col, k0 - 1); }
+      return true;
+    }
+    const i = backToBlock(commitEdit().last); if (i < 0) { render(); return true; }
+    if (gapBelow(i).n > 0) { if (cutBlank(i, 0)) changed(); editEnd(i); return true; }
+    const q = nextBlock(i); if (q < 0 || !['paragraph', 'heading'].includes(blocks[q].type) || !['paragraph', 'heading', 'list'].includes(blocks[i].type)) { editEnd(i); return true; }
+    editStart(q); mergePrev(doc.querySelector('.sb-ta')); return true;
   }
   function toggleTask(i, k) {
     let n = -1; const raw = blocks[i].raw.replace(/^(\s*(?:[-*+]|\d+[.)])\s+)\[( |x|X)\]/gm, (m, pre, c) => (++n === k ? `${pre}[${c === ' ' ? 'x' : ' '}]` : m));
@@ -5844,7 +5937,7 @@ function smartEditor(t) {
     const v = ta.value, s = ta.selectionStart, sel = ta.selectionEnd !== s;
     const ls = v.lastIndexOf('\n', s - 1) + 1, nl = v.indexOf('\n', s), le = nl < 0 ? v.length : nl, line = v.slice(ls, le), first = v.split('\n', 1)[0];
     const isCode = /^\s*(```|~~~)/.test(v), isTable = /^\s*\|/.test(first);
-    const oneLine = ta.scrollHeight < 2 * (parseFloat(getComputedStyle(ta).lineHeight) || 24);
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') goalX = null;
     if (e.key === 'Escape') { e.preventDefault(); finish(); return; }
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') { e.preventDefault(); newBlockAfterCurrent('', { top: 2, bottom: 2, consume: true }); return; }   // 새 문단: 위아래로 빈 줄 하나씩 (있던 빈 줄은 쓴다)
     if (e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !isCode && !isTable) {
@@ -5871,7 +5964,7 @@ function smartEditor(t) {
       }
       if (qm) { if (!qm[2].trim() && s >= le) { ta.value = v.slice(0, ls).replace(/\n$/, ''); newBlockAfterCurrent(''); return; } document.execCommand('insertText', false, '\n' + qm[1]); return; }
       if (!lvl(v) && breaksOn() && (sub?.para || (!sub && (blocks[editIdx].type === 'paragraph' || blocks[editIdx].fresh)))) { // 문단: Enter = 줄바꿈 하나 (빈 줄에서 Enter = 문단 나누기). 새 줄은 따로 편집
-        const a = v.slice(0, s).replace(/[ \t]+$/, ''), rest = v.slice(ta.selectionEnd).replace(/^[ \t]+/, ''), at = lineNo(editIdx) + (sub ? sub.k : nls(v.slice(0, s)));
+        const a = v.slice(0, s).replace(/[ \t]+$/, ''), rest = v.slice(ta.selectionEnd).replace(/^[ \t]+/, ''), at = lineNo(editIdx) + (sub ? sub.k : leadOf(editIdx, v.slice(0, s)) + nls(v.slice(0, s)));
         if (!sub) {   // 새로 쓰는 문단 (블록 전체 편집 중)
           if (!sel && !v.slice(0, s).trim()) { blankLine(true); return; }
           if (v.includes('\n')) { document.execCommand('insertText', false, '\n'); return; }   // 여러 줄을 통째로 편집하는 중이면 그 안에서 줄바꿈
@@ -5880,7 +5973,7 @@ function smartEditor(t) {
         if (!v.trim()) {   // 빈 줄에서 Enter
           if (!sub.post.trim()) { ta.value = ''; newBlockAfterCurrent('', { top: 2 }); return; }   // 문단 끝: 이 빈 줄 대신 아래에 새 문단 (빈 줄 하나 띄우고)
           if (sub.k === 0 && !sub.virtual) { blankLine(true); return; }
-          sub.split = true; commitEdit(); return editLine(at + 1, 0);   // 문단 가운데: 빈 줄로 문단을 나누고 아랫줄로
+          sub.split = true; commitEdit(); return editGap(locate(at - 1).j, 1);   // 문단 가운데: 빈 줄로 문단을 나누고 그 아래 새 줄로 (아랫글 앞이 아니라)
         }
         if (!sel && !a) { if (sub.k === 0) { blankLine(true); return; } sub.breakBefore = true; commitEdit(); return editLine(at + 1, 0); }   // 줄 맨 앞: 위에 빈 줄
         ta.value = a; commitEdit(); return editAfterLine(at, rest);   // 커서에서 나눠 뒷부분은 새 줄로
@@ -5888,19 +5981,28 @@ function smartEditor(t) {
       if (!sel && !v.slice(0, s).trim()) { blankLine(true); return; }   // 빈 문단이나 문단 맨 앞: 위에 빈 줄을 하나 넣는다 (나누면 빈 블록이 지워졌다 다시 생겨 아무 일도 안 일어났다)
       const a = v.slice(0, s), b = v.slice(ta.selectionEnd).replace(/^\s+/, ''); ta.value = a; newBlockAfterCurrent(b); return;   // 문단/제목: 커서에서 둘로 나눈다
     }
+    if ((e.key === 'Backspace' || e.key === 'Delete') && !v && !sub && blocks[editIdx].gap) { e.preventDefault(); dropLine(e.key === 'Delete' ? 1 : -1); return; }   // 빈 줄: 그 줄을 지운다
+    if (e.key === 'Delete' && !sel && s === v.length && !e.metaKey && !e.ctrlKey && !e.altKey && !sub?.virtual) { if (deleteNext()) e.preventDefault(); return; }
     if (e.key === 'Backspace' && !sel && s === 0 && !e.metaKey && !e.ctrlKey && !e.altKey) {
       if (sub?.para) {   // 문단의 줄 맨 앞: 윗줄에 붙인다 (첫 줄이면 위의 빈 줄을 지우거나 앞 블록과 합친다)
         e.preventDefault();
         if (sub.k > 0) { const i0 = editIdx, k0 = sub.k, col = sub.pre.replace(/\n$/, '').split('\n').pop().length; sub.joinPrev = true; commitEdit(); return startEdit(i0, col, k0 - 1); }
         if (blankLine(false)) return;
         let j = editIdx - 1; while (j >= 0 && blocks[j].type === 'space') j--; if (j < 0) return;   // 문서 첫 줄
-        ta.value = rawFor(editIdx, v).replace(/\s+$/, ''); sub = null; mergePrev(ta); return;
+        const hr = ['hr', 'code', 'table', 'html'].includes(blocks[j].type); if (!hr) { ta.value = rawFor(editIdx, v).replace(/\s+$/, ''); sub = null; } mergePrev(ta); return;
       }
       if (sub) { if (!v.trim() && sub.k > 0) { e.preventDefault(); startEdit(editIdx, 'end', sub.k - 1); } else if (sub.k === 0 && blankLine(false)) e.preventDefault(); return; }   // 비운 항목에서 Backspace: 그 항목을 지우고 윗 항목으로. 첫 항목 맨 앞: 목록 위의 빈 줄을 하나 지운다
-      if (blankLine(false) || mergePrev(ta)) e.preventDefault(); return;   // 위에 빈 줄이 있으면 그것부터 하나씩 지운다
+      if (blocks[editIdx].type === 'hr' && !blankLine(false)) {   // 구분선: 마지막 빈 줄도 지울 수 있게 (cutBlank 가 제목 밑줄이 되지 않게 바꾼다)
+        e.preventDefault(); const p = gapAbove(editIdx).p; if (p < 0) return; commitEdit(); const m = gapBelow(p).n - 1;
+        if (m >= 0 && cutBlank(p, m)) { changed(); editStart(nextBlock(p)); } else editEnd(p); return;
+      }
+      if (blocks[editIdx]?.type === 'hr' || blankLine(false) || mergePrev(ta)) e.preventDefault(); return;   // 위에 빈 줄이 있으면 그것부터 하나씩 지운다
     }
-    if (e.key === 'ArrowUp' && !sel && !e.shiftKey && (s === 0 || (ls === 0 && oneLine))) { e.preventDefault(); neighbor(-1); return; }
-    if (e.key === 'ArrowDown' && !sel && !e.shiftKey && (s === v.length || (nl < 0 && oneLine))) { e.preventDefault(); neighbor(1); return; }
+    if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && !sel && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey) {   // 보이는 첫 줄·마지막 줄이면 위아래 줄로 (접힌 긴 줄 안에서는 평소처럼)
+      const c = caretRow(ta), up = e.key === 'ArrowUp'; goalX ??= c.x;
+      if (up ? c.top : c.bottom) { e.preventDefault(); neighbor(up ? -1 : 1); }
+      return;
+    }
     if (sub && !sub.para && e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey && !sel && ls === 0 && !/^\s/.test(line)) { // 항목의 단계 바꾸기 (Tab = 한 단계 안으로, Shift+Tab = 밖으로) — 바로 다시 그린다
       e.preventDefault();
       const ind = e.shiftKey ? sub.ind.replace(/( {1,2}|\t)$/, '') : sub.ind + '  ';
@@ -5926,6 +6028,7 @@ function smartEditor(t) {
     lastIdx = insertBlockAfter(lastIdx >= 0 && lastIdx < blocks.length ? lastIdx : blocks.length - 1, parts.join('\n')); changed(); render();
   }
   // 입력: 블록 클릭=편집 (목록은 클릭한 항목만, Alt+클릭=목록 전체 · 링크 클릭=이동, Alt+클릭=편집), 체크박스 토글, 이미지 붙여넣기/끌어놓기, 문서 단위 되돌리기
+  doc.addEventListener('mousedown', () => { goalX = null; }, true);
   doc.addEventListener('mousedown', (e) => {
     if (e.target === doc && !e.button) { // 문서 가장자리의 여백: 바로 옆의 빈 줄이나 가장 가까운 블록을 누른 것으로 본다 (블록 사이는 틈 없이 블록 아니면 빈 줄이다)
       const near = [...doc.children].map((n) => { const b = n.getBoundingClientRect(); return { n, b, d: Math.max(b.top - e.clientY, e.clientY - b.bottom, 0) }; }).filter((x) => e.clientX >= x.b.left && e.clientX <= x.b.right).sort((x, y) => x.d - y.d);
