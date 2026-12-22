@@ -1724,7 +1724,8 @@ function setPalScope(key) {
 }
 const pickPalScope = (key) => { store.set('palScope', key); setPalScope(key); $('#pal-input').focus(); };
 // 파일 이름 중심 검색 (PyCharm 의 Search Everywhere 와 비슷):
-// 이름 접두 > 이름 내 부분일치(단어 경계 우선) > 이름 내 단어 첫 글자 일치 > 이름 내 낱말 순서 일치 > 경로 부분일치 > 경로 낱말 순서 일치.
+// 이름 접두 > 이름 내 부분일치(단어 경계 우선) > 이름 내 단어 첫 글자 일치 > 이름 내 낱말 순서 일치 > 경로 부분일치 > 폴더를 건너뛴 경로 > 경로 낱말 순서 일치.
+// '/' 를 넣어 치면 폴더 경계부터 이름까지 이어진 경로가 맨 위.
 // 경로 전체에 글자를 흩뿌린 매칭은 제외. 낱말 순서 일치: 'love me' → 'love haha me' (띄어 쓴 낱말들이 순서대로 들어 있으면)
 const rangeOf = (s, n) => Array.from({ length: n }, (_, k) => s + k);
 function matchWords(ql, sl, off = 0) { // 띄어 쓴 낱말들이 이 순서로 (사이에 무엇이 있든) 들어 있으면 일치 위치
@@ -1759,24 +1760,67 @@ function matchFile(q, f) {
     }
     const wp = matchWords(ql, bl, b0); if (wp) return { tier: 4, pos: wp };
   }
+  if (/[^/]\/[^/]/.test(ql)) { // 폴더 경계에서 시작해 파일 이름까지 이어진 경로: 'b/c.java' → a/b/c.java (끝까지 같으면 7, 이름 앞부분까지면 8)
+    const j = ('/' + fl).lastIndexOf('/' + ql);
+    if (j >= 0 && j + ql.length > b0) return { tier: j + ql.length === fl.length ? 7 : 8, pos: range(j, ql.length) };
+  }
   const k = fl.indexOf(ql);
   if (k >= 0) return { tier: 5, pos: range(k, ql.length) };
+  const sp = matchSegs(ql, fl, b0); if (sp) return sp;
   const wp = matchWords(ql, fl); return wp && { tier: 6, pos: wp };
+}
+// 중간 폴더를 건너뛴 경로: 'a/c.java' → a/b/c.java. 마지막 조각은 이름에, 앞 조각들은 그 위 폴더들에 순서대로 (모두 앞부분 일치면 9, 아니면 10)
+function matchSegs(ql, fl, b0) {
+  const qs = ql.split('/').filter(Boolean), last = qs.at(-1);
+  if (qs.length < 2 || !fl.includes(last, b0)) return null;
+  const segs = []; let off = 0;
+  for (const s of fl.split('/')) { segs.push([s, off]); off += s.length + 1; }
+  const tryAll = (at) => { // 뒤에서부터 가까운 폴더에 맞춘다
+    const pos = []; let i = segs.length - 1;
+    for (let n = qs.length - 1; n >= 0; n--, i--) {
+      let k = -1;
+      for (; i >= 0; i--) { k = at(segs[i][0], qs[n]); if (k >= 0 || n === qs.length - 1) break; }
+      if (k < 0) return null;
+      pos.push(...rangeOf(segs[i][1] + k, qs[n].length));
+    }
+    return pos;
+  };
+  let pos = tryAll((s, w) => (s.startsWith(w) ? 0 : -1)); if (pos) return { tier: 9, pos };
+  pos = tryAll((s, w) => s.indexOf(w)); return pos && { tier: 10, pos };
+}
+// 경로로 친(붙여넣은) 검색어 정리: 앞뒤 공백·따옴표, 맨 앞 ./ ../ /, 끝의 줄 번호(:12, :12:3, #L12), 역슬래시. 경로가 아니면 그대로
+function palPathQuery(q) {
+  if (!/[/\\]/.test(q)) return q;
+  const s = cleanPath(q).replace(/\\/g, '/').replace(/^(\.{1,2}\/)+/, '').replace(/(:\d+){1,2}:?$|#L\d+(-L?\d+)?$/i, '');
+  return /^\/[^/]+\/./.test(s) ? s.slice(1) : s;
+}
+// 열어 둔 폴더(또는 검색 범위)의 이름부터 적은 경로에서 그 부분을 뗀 나머지: ~/projects 를 열고 'projects/a/b.java' → 'a/b.java'. 없으면 null
+function restUnder(base, q) {
+  const b = '/' + base.toLowerCase().split('/').filter(Boolean).join('/'), ql = q.toLowerCase();
+  for (let k = ql.lastIndexOf('/'); k > 0; k = ql.lastIndexOf('/', k - 1)) if (b.endsWith('/' + ql.slice(0, k))) return q.slice(k + 1) || null;
+  return null;
 }
 function filterPalette(q, keepSel) {
   const pres = pal.rels ? pal.rels.map((r) => r + '/') : [''], preOf = (f) => pres.find((p) => f.startsWith(p)), inScope = (f) => preOf(f) !== undefined;
   const tabs = state.tabs.map((t) => t.path).filter((p) => !isMemo(p) && inScope(p));
   const rank = palRanker([...new Set([...palHistory(), ...tabs])]);
   const files = (pal.files || []).filter(inScope);
+  const pq = palPathQuery(q), rests = new Map(pres.map((p) => [p, restUnder(state.root + '/' + p, pq)]));
   const match = (f) => { // 범위 폴더 이름 자체가 경로 일치로 잡히지 않도록 범위 아래 경로로만 비교
-    const n = preOf(f)?.length || 0, m = matchFile(q, f.slice(n));
+    const pre = preOf(f) || '', n = pre.length, sub = f.slice(n), rest = rests.get(pre);
+    let m = matchFile(pq, sub);
+    if (!m && rest) { // 열어 둔 폴더 이름부터 적은 경로: 바로 그 자리면 정확한 일치, 아니면 건너뛴 일치로
+      if (sub.toLowerCase().startsWith(rest.toLowerCase()) && !sub.includes('/', rest.length)) m = { tier: sub.length === rest.length ? 7 : 8, pos: rangeOf(0, rest.length) };
+      else if ((m = matchFile(rest, sub))) m = { ...m, tier: 10 };
+    }
     return m && { ...m, pos: m.pos.map((p) => p + n) };
   };
   const byName = (a, b) => a.f.length - b.f.length || (a.f < b.f ? -1 : a.f > b.f ? 1 : 0) || (a.h?.line ?? 0) - (b.h?.line ?? 0);
   let res;
   if (q) { // 단어 시작에 맞은 이름(tier 0·1)끼리는 가까운 파일을 먼저, 그보다 약한 일치는 tier 를 앞세운다
     // 그룹 (작을수록 위): 이름 접두·단어 시작 0 · md 제목 낱말 시작 1 · 이름 부분 2 · 이름 약어 3 · md 제목 부분 3.5 · 이름 낱말 순서 4 · md 제목 낱말 순서 5 · 경로 6 · 경로 낱말 순서 7
-    const FILE_G = [0, 0, 2, 3, 4, 6, 7], HEAD_G = [1, 3.5, 5];
+    // '/' 로 친 경로: 끝까지 같음 0 · 이름 앞부분까지 0.5 · 폴더를 건너뜀 0.7 · (경로 부분 6) · 건너뛰고 조각 중간 6.6
+    const FILE_G = [0, 0, 2, 3, 4, 6, 7, 0, 0.5, 0.7, 6.6], HEAD_G = [1, 3.5, 5];
     res = files.map((f) => ({ f, m: match(f) })).filter((x) => x.m).map((x) => ({ ...x, g: FILE_G[x.m.tier], r: rank(x.f) }));
     for (const d of pal.dirs) { // 폴더 이름: 같은 일치 단계의 파일 바로 뒤
       if (!inScope(d)) continue;
