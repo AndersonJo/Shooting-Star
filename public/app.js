@@ -5911,21 +5911,21 @@ function smartEditor(t) {
     const lns = groups.map((g) => { const x = el('div', { className: 'sb-ln' }); x.append(...g.filter((n, m) => !(m === 0 && n.nodeType === 3 && !n.data.trim() && g.length > 1))); return x; });
     p.replaceChildren(...lns); return lns;
   }
-  function gapEl(i, n) {
-    const sp = el('div', { className: 'sb-gap' }); sp.style.height = `calc(var(--lh) * ${n})`;
-    sp.onmousedown = (e) => { if (e.button) return; e.preventDefault(); e.stopPropagation(); const b = sp.getBoundingClientRect(); editGap(i, Math.max(0, Math.min(n - 1, Math.floor((e.clientY - b.top) / b.height * n)))); };
+  const gapEls = (i, n) => Array.from({ length: n }, (_, m) => {   // 빈 줄도 한 줄에 하나씩 (hover·클릭이 그 줄에만)
+    const sp = el('div', { className: 'sb-gap' });
+    sp.onmousedown = (e) => { if (e.button) return; e.preventDefault(); e.stopPropagation(); editGap(i, m); };
     return sp;
-  }
+  });
   function render() {
     const st = pane.scrollTop, els = [];
     if (blocks[0]?.type === 'space' && blocks.length > 1 && nls(blocks[0].raw)) {   // 문서 맨 앞의 빈 줄
-      els.push(gapEl(-1, nls(blocks[0].raw)));
+      els.push(...gapEls(-1, nls(blocks[0].raw)));
     }
     blocks.forEach((b, i) => {
       if (b.type === 'space') return;
       els.push(blockEl(b, i));
       const { n } = gapBelow(i);
-      if (n > 0) els.push(gapEl(i, n));   // 블록 사이의 빈 줄은 파일에 있는 수만큼만 보여준다 (누르면 그 줄에 입력, 없으면 바로 붙는다)
+      if (n > 0) els.push(...gapEls(i, n));   // 블록 사이의 빈 줄은 파일에 있는 수만큼만 보여준다 (누르면 그 줄에 입력, 없으면 바로 붙는다)
     });
     const has = blocks.some((b) => b.type !== 'space');
     const tail = el('div', { className: 'sb-tail', textContent: has ? '＋ 여기를 눌러 문단 추가' : '클릭해서 입력을 시작하세요…  (## 제목 · - 목록 · 이미지는 붙여넣기)' });
@@ -6003,6 +6003,23 @@ function smartEditor(t) {
       line += nls(raw);
     }
     startEdit(insertBlockAfter(blocks.length - 1, value), 0);
+  }
+  // 입력창에 여러 줄이 있을 때(사진을 붙여넣었거나 Shift+Enter) Enter: 쓴 줄들을 모두 확정해 그리고, 커서에서 나눈 새 줄만 입력창으로
+  function enterMulti(ta) {
+    const v = ta.value, a = v.slice(0, ta.selectionStart).replace(/[ \t]+$/, ''), rest = v.slice(ta.selectionEnd).replace(/^[ \t]+/, '');
+    const base = lineNo(editIdx) + (sub ? sub.k : leadOf(editIdx, v));
+    if (!rest.trim()) {   // 끝에서: 커서 위에 띄워 둔 빈 줄 수를 지키며 그 아래에 새 줄
+      const body = a.trimEnd(), at = base + nls(body), blanks = nls(a) - nls(body), mid = !!sub?.post.trim();
+      ta.value = body; commitEdit(); normalize();
+      const loc = blanks && !mid ? locate(at) : null;
+      return loc ? startEdit(openBelow(loc.j, { top: blanks + 1 }), 0) : editAfterLine(at, '');
+    }
+    const no = base + nls(a) + 1;   // 가운데에서: 줄바꿈을 넣어 확정하고 그 줄로
+    ta.value = a + '\n' + rest; commitEdit(); normalize();
+    if (locate(no)) return editLine(no, 0);
+    let j = -1, end = -1;   // 빈 줄이면 그 위 블록 아래의 몇 번째 빈 줄인지
+    blocks.forEach((b, m) => { if (b.type === 'space' || !b.raw) return; const e = lineNo(m) + nls(b.raw.replace(/\s+$/, '')); if (e < no) { j = m; end = e; } });
+    editGap(j, no - end - 1);
   }
   function gapAbove(i) { // 블록 i 위의 빈 줄 수 (render 의 sb-gap 과 같은 셈). sp: 그 빈 줄을 담은 space 블록 (-1 = 앞 블록 raw 의 꼬리에 있다), p: 앞 블록 (-1 = 문서 맨 앞)
     let p = i - 1, n = 0, sp = -1;
@@ -6123,6 +6140,7 @@ function smartEditor(t) {
         return;
       }
       if (qm) { if (!qm[2].trim() && s >= le) { ta.value = v.slice(0, ls).replace(/\n$/, ''); newBlockAfterCurrent(''); return; } document.execCommand('insertText', false, '\n' + qm[1]); return; }
+      if (breaksOn() && v.includes('\n') && v.slice(0, s).trim() && !/^\s*\|/.test(line) && (sub?.para || (!sub && (blocks[editIdx].fresh || blocks[editIdx].type === 'heading')))) { enterMulti(ta); return; }   // 표를 쓰는 중이면 입력창 안에서 줄바꿈
       if (!lvl(v) && breaksOn() && (sub?.para || (!sub && (blocks[editIdx].type === 'paragraph' || blocks[editIdx].fresh)))) { // 문단: Enter = 줄바꿈 하나 (빈 줄에서 Enter = 문단 나누기). 새 줄은 따로 편집
         const a = v.slice(0, s).replace(/[ \t]+$/, ''), rest = v.slice(ta.selectionEnd).replace(/^[ \t]+/, ''), at = lineNo(editIdx) + (sub ? sub.k : leadOf(editIdx, v.slice(0, s)) + nls(v.slice(0, s)));
         if (!sub) {   // 새로 쓰는 문단 (블록 전체 편집 중)
