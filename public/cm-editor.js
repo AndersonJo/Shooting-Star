@@ -167,7 +167,7 @@
     const exts = [
       history(), lineNumbers(), EditorState.tabSize.of(2), theme, findField,
       Prec.highest(EditorView.domEventHandlers({ keydown: run('keydown'), paste: run('paste'), drop: run('drop'), dragover: run('dragover') })),
-      keymap.of([...defaultKeymap, ...historyKeymap]),
+      keymap.of([...defaultKeymap.filter((k) => k.key !== 'Mod-[' && k.key !== 'Mod-]'), ...historyKeymap]),   // ⌘[ ⌘] 는 앱의 뒤로/앞으로: 같이 두면 이동하면서 그 줄의 들여쓰기까지 바뀌었다 (들여쓰기는 Tab / Shift+Tab)
       EditorView.editorAttributes.of({ class: wrap ? 'editor wrap' : 'editor' }),   // (dom 의 class 를 직접 바꾸면 편집기가 다시 써서 지워진다)
       EditorView.contentAttributes.of({ spellcheck: 'false', autocorrect: 'off', autocapitalize: 'off', translate: 'no' }),
       EditorView.updateListener.of((u) => { if (u.docChanged) onChange?.(u); if (u.selectionSet || u.docChanged) onSelect?.(u); }),

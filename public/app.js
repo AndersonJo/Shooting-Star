@@ -965,6 +965,10 @@ function renderContent() {
       else if (e.key === 'Escape' && fb.open) { e.preventDefault(); closeFileFind(); }
     });
     ta.view.contentDOM.addEventListener('focus', upd);
+    ta.addEventListener('click', (e) => {   // ⌘+클릭 (Windows/Linux 는 Ctrl+클릭) = 코드 이동
+      if (e.button || !(IS_MAC ? e.metaKey : e.ctrlKey) || e.shiftKey || e.altKey || !codeFam(t)) return;
+      const p = ta.view.posAtCoords({ x: e.clientX, y: e.clientY }); if (p != null) { e.preventDefault(); goSymbol(ta, p); }
+    });
     if (t.kind === 'md') { // 이미지·파일 붙여넣기 / 끌어놓기 → 첨부
       ta.addEventListener('paste', (e) => {
         if (pasteLink(e, ta)) return;
@@ -2172,6 +2176,187 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+// ───────── 코드 이동: ⌘/Ctrl+B · ⌘(Ctrl)+클릭 (IntelliJ 처럼) ─────────
+// 쓰인 곳에서 누르면 정의로, 정의에서 누르면 쓰인 곳 목록. 지역 변수·매개변수는 열린 파일 안에서(symbols.js), 나머지는 서버가 그 파일의 repo 에서 찾는다.
+// 타입 추론은 하지 않으므로 후보가 여럿이면 import·변수의 타입·같은 파일로 좁혀 보고, 그래도 하나로 안 정해지면 목록을 보여 준다.
+const codeFam = (t) => (t && t.kind === 'text' && !t.blame && (!t.path.startsWith('@') || isExt(t.path)) ? SYM.famOf(t.path) : null);
+const relOf = (abs) => (abs.startsWith(state.root + '/') ? abs.slice(state.root.length + 1) : '@ext' + abs);
+let symSeq = 0;
+async function goSymbol(ta, at) {
+  const t = cur(), fam = codeFam(t); if (!fam) return;
+  const doc = ta.view.state.doc, pos = at ?? ta.selectionStart, l = doc.lineAt(pos), w = SYM.wordAt(fam, l.text, pos - l.from);
+  if (!w || SYM.isKeyword(fam, w.name)) { toast('이름 위에 커서를 두고 눌러 주세요'); return; }
+  const lines = doc.toString().split('\n'), row = l.number - 1, { name, col } = w, here = { line: row + 1, col, len: name.length };
+  const b = l.text.slice(0, col), a = l.text.slice(col + name.length), c = SYM.classify(fam, l.text, col, name);
+  const member = SYM.isMember(fam, b), key = fam === 'js' && /^\s*:/.test(a) && /(?:^|[{,])\s*$/.test(b) || fam === 'py' && /^\s*=(?!=)/.test(a) && /[(,]\s*$/.test(b);   // 객체 key · 이름=값 인자는 지역 변수가 아니다
+  const local = c.def || c.k === 'comment' ? null : !member && !key ? SYM.localDef(fam, lines, row, col, name) : null;
+  if (local) { symJump(t.path, here, { path: t.path, line: local.row + 1, col: local.col, len: name.length }); return; }
+  const self = !c.def && !member && SYM.isParamAt(fam, lines, row, col, name);   // 커서가 매개변수 자리 자체인지 (그 줄 모양만으로는 모를 때)
+  if ((c.def && !(c.k === 'var' && /(?:self|this|cls)\.$/.test(b))) || self) {
+    const sc = c.k === 'var' || c.k === 'param' || self ? SYM.scopeOf(fam, lines, row, self ? 'param' : c.k) : null;
+    if (sc) {   // 지역 이름: 그 함수 안에서만
+      const refs = [];
+      for (let r = sc[0]; r <= sc[1]; r++) for (const k of SYM.occurs(lines[r], name)) { const x = SYM.classify(fam, lines[r], k, name); if (!(r === row && k === col) && !SYM.isMember(fam, lines[r].slice(0, k))) refs.push({ path: t.path, line: r + 1, col: k, len: name.length, text: lines[r], k: x.k, def: x.def }); }
+      showSyms({ name, from: here, path: t.path, mode: 'refs', items: refs, where: '이 함수' }); return;
+    }
+    return symRefs(t, name, here, 'repo');
+  }
+  const seq = ++symSeq, imp = importOf(fam, lines, name, b, t.path), want = imp.name || name;
+  await flushAll();
+  let r; try { r = await api('GET', 'symbol', { path: t.path, name: want, defs: 1 }); } catch (e) { toast('찾지 못함: ' + e.message); return; }
+  if (seq !== symSeq || cur() !== t) return;   // 그사이 다른 곳으로 갔다
+  const defs = rankDefs(r.defs, { fam, t, lines, row, name: want, b, a, imp });
+  if (!defs.length) { toast(`'${want}' 의 정의를 찾지 못해 쓰인 곳을 보여 드립니다`, 2600); return symRefs(t, want, here, 'repo'); }
+  const far = r.scope === 'all' && r.canWiden && defs[0].score < 90;   // 다른 repo 에서 이름만 같은 것: 바로 가지 않고 보여 준다
+  if (!far && (defs.length === 1 || defs[0].score - defs[1].score >= 40)) { symJump(t.path, here, defs[0]); return; }
+  showSyms({ name: want, from: here, path: t.path, mode: 'defs', items: defs, where: far ? `${r.repo} 에는 없어서 다른 repo 에서` : r.scope === 'all' ? '작업 폴더 전체' : r.repo });
+}
+async function symRefs(t, name, from, scope) {
+  const seq = ++symSeq; await flushAll();
+  let r; try { r = await api('GET', 'symbol', { path: t.path, name, scope }); } catch (e) { toast('찾지 못함: ' + e.message); return; }
+  if (seq !== symSeq || cur() !== t) return;
+  const dir = dirOf(t.path), order = (x) => { const tr = traitsOf(x.path); return (x.path === t.path ? 0 : dirOf(x.path) === dir ? 1 : 2) + (x.k === 'import' ? 4 : 0) + (tr.test ? 8 : 0) + (tr.gen ? 16 : 0) + (x.k === 'comment' ? 32 : 0); };
+  const items = r.refs.map((x) => ({ ...x, path: relOf(x.path) })).filter((x) => !(x.path === t.path && x.line === from.line && x.col === from.col)).map((x) => [order(x), x]).sort((p, q) => p[0] - q[0] || p[1].path.localeCompare(q[1].path) || p[1].line - q[1].line).map((x) => x[1]);
+  showSyms({ name, from, path: t.path, mode: 'refs', items, total: r.truncated ? r.refCount : 0, where: r.scope === 'all' ? '작업 폴더 전체' : r.repo, scope: r.scope, canWiden: r.canWiden });
+}
+// 이 이름(또는 앞의 `이름.`)을 어디서 import 했는지 → { name: 별명이면 본래 이름, hints: 경로 끝부분들, q: 앞의 이름 }
+function importOf(fam, lines, name, b, path) {
+  const out = { hints: [], q: /([\w$]+)\s*(?:\(\s*\))?\s*(?:\?\.|\.|->|::)\s*$/.exec(b)?.[1] || '' }, src = lines.join('\n'), esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), who = out.q || name;
+  let m;
+  if (fam === 'java') {
+    const re = new RegExp(`^\\s*import\\s+(static\\s+)?([\\w.]+)\\.${esc(who)}\\s*;?\\s*$`, 'gm');
+    while ((m = re.exec(src))) out.hints.push(m[2].replace(/\./g, '/') + (m[1] ? '' : '/' + who));
+  } else if (fam === 'py') {
+    const re = /^[ \t]*from[ \t]+([\w.]+)[ \t]+import[ \t]+(\([^)]*\)|[^\n#]*)/gm;
+    while ((m = re.exec(src))) for (const part of m[2].replace(/[()]/g, '').split(',')) {
+      const [n, as] = part.trim().split(/\s+as\s+/); if ((as || n) !== who) continue;
+      const mod = m[1].replace(/^\.+/, '').replace(/\./g, '/');
+      if (out.q) out.hints.push((mod ? mod + '/' : '') + n, mod); else { out.name = n; out.hints.push(mod || dirOf(path)); }
+    }
+    const im = /^[ \t]*import[ \t]+([^\n#]+)/gm;
+    while (out.q && (m = im.exec(src))) for (const part of m[1].split(',')) { const [n, as] = part.trim().split(/\s+as\s+/); if ((as || n.split('.').pop()) === who) out.hints.push(n.replace(/\./g, '/')); }
+  } else if (fam === 'js') {
+    const re = /(?:import|export)\s+([^;'"]*?)\s*from\s*['"]([^'"]+)['"]|(?:const|let|var)\s+([^=;]+?)\s*=\s*(?:await\s+)?(?:require|import)\s*\(\s*['"]([^'"]+)['"]/g;
+    while ((m = re.exec(src))) {
+      const names = m[1] || m[3] || '', spec = m[2] || m[4], hit = new RegExp(`(?:([\\w$]+)\\s*(?:\\bas\\b|:)\\s*)?(?<![\\w$])${esc(who)}(?![\\w$])(?!\\s*(?:\\bas\\b|:))`).exec(names); if (!hit) continue;
+      if (hit[1] && !out.q && hit[1] !== 'default') out.name = hit[1];
+      if (/^\./.test(spec)) { const parts = dirOf(path).split('/'); for (const s of spec.split('/')) { if (s === '..') parts.pop(); else if (s !== '.') parts.push(s); } out.hints.push(parts.filter(Boolean).join('/').replace(/\.[cm]?[jt]sx?$/, '')); }
+      else out.hints.push(spec.replace(/^@\w*\//, ''));
+    }
+  } else if (fam === 'go' && out.q && (m = new RegExp(`"([^"\\n]*\\b${esc(out.q)})"`).exec(src))) out.hints.push(m[1].split('/').slice(-2).join('/'));
+  return out;
+}
+function rankDefs(defs, { fam, t, lines, row, name, b, a, imp }) {
+  const { q } = imp, mine = SYM.ownerOf(fam, lines, row).owner, self = /^(?:this|self|cls|super)$/.test(q), call = /^\s*\(/.test(a);
+  let type = '';   // 앞의 이름이 가리키는 타입: 대문자면 그 자체, 아니면 이 파일에서 선언한 타입
+  if (q && !self) {
+    if (/^[A-Z]/.test(q) && !/^[A-Z0-9_]+$/.test(q)) type = q;
+    else { const s = lines.join('\n'), e = q.replace(/\$/g, '\\$'); type = (new RegExp(`(?<![\\w$.])([A-Z][\\w$]*)(?:<[^;=(){}\\n]*>)?[ \\t*&]+${e}\\b`).exec(s) || new RegExp(`(?<![\\w$])${e}\\s*:\\s*(?:[\\w]+\\.)*([A-Z]\\w*)`).exec(s) || new RegExp(`(?<![\\w$])${e}\\s*(?::=|=)\\s*(?:new\\s+|await\\s+|&)?(?:\\w+\\.)*([A-Z]\\w*)\\s*[({]`).exec(s) || [])[1] || ''; }
+  }
+  const cur_ = traitsOf(t.path), snake = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase();
+  const at = (p, h) => { const x = '/' + p.replace(/\.\w+$/, ''); return !!h && (x.endsWith('/' + h) || x.endsWith('/' + h + '/index') || x.endsWith('/' + h + '/__init__') || (fam === 'go' && ('/' + dirOf(p)).endsWith('/' + h))); };
+  let list = defs.map((d) => ({ ...d, path: relOf(d.path) }));
+  const strong = list.filter((d) => !d.weak && !(d.inFn && d.k === 'var')); if (strong.length) list = strong;   // 다른 함수의 지역 변수·선언뿐인 것은 달리 없을 때만
+  for (const d of list) {
+    const tr = traitsOf(d.path), base = d.path.slice(d.path.lastIndexOf('/') + 1).replace(/\.\w+$/, ''), same = d.path === t.path;
+    let s = 0;
+    if (imp.hints.some((h) => at(d.path, h))) s += 100;
+    if (type) { if (d.owner === type || (!d.owner && (base === type || base === snake(type)))) s += 100; else if (d.owner === type + 'Impl') s += 95; }
+    else if (q && !self && (snake(base) === snake(q) || snake(d.owner || '') === snake(q))) s += 45;
+    if (same) s += self || !q ? 50 : 10;
+    if ((self || !q) && mine && d.owner === mine && same) s += 45;
+    if (dirOf(d.path) === dirOf(t.path)) s += 15;
+    if (tr.test && !cur_.test) s -= 45;
+    if (tr.gen && !cur_.gen) s -= 60;
+    if (call ? d.k === 'fn' || d.k === 'type' : d.k !== 'fn') s += 6;
+    d.score = s;
+  }
+  return list.sort((x, y) => y.score - x.score || x.path.localeCompare(y.path) || x.line - y.line);
+}
+async function symJump(path, from, to) {
+  const i0 = nav.i;
+  await openFile(to.path, undefined, { line: to.line, col: to.col, len: to.len });
+  if (state.active !== to.path) return;
+  marks.fwd = []; marks.back = marks.back.filter((m) => m.i <= nav.i);
+  if (to.path === path) { marks.back.push({ i: nav.i, p: path, from, to }); if (marks.back.length > 200) marks.back.shift(); }
+  else if (nav.i === i0 + 1) marks.hop.set(i0, { p: path, from, q: to.path, to });   // 다른 파일로: 탭 기록이 돌아가고, 커서는 여기 적어 둔 자리로
+}
+// 같은 파일 안에서 옮긴 것도 ⌘[ / ⌘] 로 오가게: 탭 기록(nav)의 몇 번째 화면에서 옮겼는지와 함께 기억한다
+const marks = { back: [], fwd: [], hop: new Map() };
+function hopTo(d) {   // 탭 기록으로 파일을 오간 뒤: 떠난 자리 / 갔던 자리로 커서를
+  const m = marks.hop.get(d < 0 ? nav.i : nav.i - 1), p = state.active; if (!m || p !== (d < 0 ? m.p : m.q)) return;
+  requestAnimationFrame(() => { if (state.active === p) revealAt(d < 0 ? m.from : m.to); });
+}
+function markStep(d) {
+  const src = d < 0 ? marks.back : marks.fwd, m = src[src.length - 1];
+  if (!m || m.i !== nav.i || m.p !== state.active || !edTa()?.cm) return false;
+  src.pop(); (d < 0 ? marks.fwd : marks.back).push(m); revealAt(d < 0 ? m.from : m.to); return true;
+}
+
+// 목록 팝업: 위 = 고르기(글자를 치면 거르기), 아래 = 고른 곳의 앞뒤 코드
+const syms = { all: [], items: [], sel: 0, o: null, cache: new Map() };
+const symBox = el('div', { id: 'syms', hidden: true }); document.body.append(symBox);
+const SYM_TAG = { type: '타입', fn: '함수', var: '변수', prop: '필드', ctor: '생성자', param: '인자', import: 'import', comment: '주석' };
+const closeSyms = (focus) => { if (symBox.hidden) return; symBox.hidden = true; syms.cache.clear(); if (focus) edTa()?.focus(); };
+function showSyms(o) {
+  if (!o.items.length && !(o.canWiden && o.scope === 'repo')) { closeSyms(true); toast(`'${o.name}' 이(가) 쓰인 곳이 없습니다 (${o.where})`, 2600); return; }
+  const refs = o.items.filter((x) => x.k !== 'comment');
+  if (o.mode === 'refs' && refs.length === 1 && o.items.length === 1 && o.scope !== 'all') { closeSyms(); symJump(o.path, o.from, refs[0]); return; }   // 한 곳뿐이면 바로
+  syms.o = o; syms.all = o.items; syms.cache.clear();
+  const q = plainInput(el('input', { placeholder: '걸러 보기 (파일 이름·코드)…' })), files = new Set(o.items.map((x) => x.path)).size;
+  const wide = o.canWiden ? el('button', { className: 'btn', title: 'Tab', textContent: o.scope === 'all' ? '이 repo 만' : '작업 폴더 전체' }) : '';
+  const widen = () => { if (o.canWiden) symRefs(cur(), o.name, o.from, o.scope === 'all' ? 'repo' : 'all'); };
+  if (wide) wide.onclick = widen;
+  symBox.replaceChildren(
+    el('div', { className: 'sy-h' }, el('b', { textContent: o.name }), el('span', { textContent: `${o.mode === 'defs' ? '정의' : '쓰인 곳'} ${(o.total || o.items.length).toLocaleString()}개${files > 1 ? ` · ${files}개 파일` : ''} · ${o.where}${o.total ? ` (처음 ${o.items.length.toLocaleString()}개)` : ''}` }), q, wide),
+    el('div', { className: 'sy-l' }), el('div', { className: 'sy-p' }));
+  q.oninput = () => { const ws = q.value.toLowerCase().split(/\s+/).filter(Boolean); syms.items = syms.all.filter((x) => { const s = (x.path + ' ' + x.text).toLowerCase(); return ws.every((w) => s.includes(w)); }); syms.sel = 0; drawSyms(); };
+  q.onkeydown = (e) => {
+    if (e.isComposing || e.keyCode === 229) return;
+    const k = e.key, go = (d) => { e.preventDefault(); e.stopPropagation(); syms.sel = Math.max(0, Math.min(syms.items.length - 1, syms.sel + d)); pickSym(); };
+    if (k === 'Escape' || (e.code === 'KeyB' && (e.metaKey || e.ctrlKey))) { e.preventDefault(); e.stopPropagation(); closeSyms(true); }
+    else if (k === 'ArrowDown' || (e.ctrlKey && e.code === 'KeyN')) go(1);
+    else if (k === 'ArrowUp' || (e.ctrlKey && e.code === 'KeyP')) go(-1);
+    else if (k === 'PageDown') go(10); else if (k === 'PageUp') go(-10);
+    else if (k === 'Tab') { e.preventDefault(); widen(); }
+    else if (k === 'Enter') { e.preventDefault(); openSym(syms.items[syms.sel]); }
+  };
+  symBox.hidden = false; syms.items = syms.all; syms.sel = 0; drawSyms(); q.focus();
+}
+function openSym(x) { if (!x) return; const o = syms.o; closeSyms(); symJump(o.path, o.from, x); }
+const SYM_ROWS = 1000;
+function drawSyms() {
+  const box = symBox.querySelector('.sy-l');
+  box.replaceChildren(...syms.items.slice(0, SYM_ROWS).map((x, i) => {
+    const cut = Math.max(0, Math.min(x.text.length - x.text.trimStart().length, x.col)), from = x.col - cut > 90 ? x.col - 60 : cut, b0 = x.path.lastIndexOf('/') + 1;
+    const r = el('div', { className: 'sy-r' + (x.k === 'comment' ? ' cm' : ''), title: `${x.path}:${x.line}` },
+      el('span', { className: 'f' }, x.path.slice(b0), el('i', { textContent: ':' + x.line })),
+      el('span', { className: 'c' }, (from > cut ? '…' : '') + x.text.slice(from, x.col), el('mark', { textContent: x.text.slice(x.col, x.col + x.len) }), x.text.slice(x.col + x.len, x.col + x.len + 200)),
+      SYM_TAG[x.k] ? el('span', { className: 'g' + (x.def ? ' d' : ''), textContent: (x.owner ? x.owner + ' · ' : '') + SYM_TAG[x.k] }) : '',
+      el('span', { className: 'd', textContent: x.path.slice(0, Math.max(0, b0 - 1)) }));
+    r.onclick = () => openSym(x); return r;
+  }));
+  if (!syms.items.length) box.append(el('div', { className: 'sy-0', textContent: syms.all.length ? '맞는 것이 없습니다' : `${syms.o.where} 안에는 쓰인 곳이 없습니다 — Tab: 작업 폴더 전체에서 찾기` }));
+  pickSym();
+}
+async function pickSym() {
+  const rows = symBox.querySelectorAll('.sy-r'), x = syms.items[syms.sel], pv = symBox.querySelector('.sy-p');
+  symBox.querySelector('.sy-r.sel')?.classList.remove('sel'); rows[syms.sel]?.classList.add('sel'); rows[syms.sel]?.scrollIntoView({ block: 'nearest' });
+  if (!x) { pv.replaceChildren(); return; }
+  try {
+    if (!syms.cache.has(x.path)) syms.cache.set(x.path, tabOf(x.path)?.content ?? (await api('GET', 'file', { path: x.path })).content);
+    if (syms.items[syms.sel] !== x || symBox.hidden) return;
+    pv.replaceChildren(el('div', { className: 'ff-pv-h', textContent: x.path }), codePeek(syms.cache.get(x.path), x.path, x.line, 6, 14));
+    pv.querySelector('.cur')?.scrollIntoView({ block: 'nearest' });
+  } catch { pv.replaceChildren(el('div', { className: 'ff-pv-h', textContent: '미리보기를 불러올 수 없습니다' })); }
+}
+document.addEventListener('mousedown', (e) => { if (!symBox.hidden && !symBox.contains(e.target)) closeSyms(); }, true);
+document.addEventListener('keydown', (e) => {
+  if (e.code !== 'KeyB' || !(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.isComposing) return;
+  const ta = taOf(e.target); if (!ta?.cm || !ta.classList.contains('editor') || !codeFam(cur())) return;   // 코드 편집기 밖에서는 ⌘B = 사이드바 그대로
+  e.preventDefault(); e.stopImmediatePropagation(); goSymbol(ta);
+}, true);
+
 // ───────── 뒤로/앞으로 (트랙패드 두 손가락 좌우 스와이프 · ⌘[ ⌘] · 마우스 뒤로/앞으로 버튼) ─────────
 // 보던 탭(파일·갤러리 폴더·이미지 등)을 기록한다. 이미지 뷰어에서 ←/→ 로 넘기는 것과 탭을 닫아 옆 탭으로 가는 것은 기록을 늘리지 않고 지금 항목만 바꾼다.
 // 기록 맨 앞에서 더 뒤로 가면, 다른 워크스페이스에서 넘어온 경우(go) 그 화면으로 돌아간다 (브라우저 기록 사용, 앞으로도 마찬가지).
@@ -2199,11 +2384,12 @@ function navSync() { // 화면을 그릴 때마다: 활성 탭이 바뀌었으�
   } else {
     nav.stack = nav.stack.slice(0, nav.i + 1); nav.stack.push(p);
     if (nav.stack.length > NAV_MAX) nav.stack.shift();
-    nav.i = nav.stack.length - 1; nav.fwd = null;
+    nav.i = nav.stack.length - 1; nav.fwd = null; marks.fwd = []; marks.back = marks.back.filter((m) => m.i < nav.i); for (const i of marks.hop.keys()) if (i >= nav.i - 1) marks.hop.delete(i);
   }
   nav.replaceNext = false; navSave();
 }
-const navCan = (d) => (d < 0 ? nav.i > 0 || !!nav.from || !!cur()?.h?.back?.length : nav.i < nav.stack.length - 1 || !!nav.fwd);
+const markCan = (l) => { const m = l[l.length - 1]; return !!m && m.i === nav.i && m.p === state.active; };
+const navCan = (d) => markCan(d < 0 ? marks.back : marks.fwd) || (d < 0 ? nav.i > 0 || !!nav.from || !!cur()?.h?.back?.length : nav.i < nav.stack.length - 1 || !!nav.fwd);
 async function navOpen(p) { // 기록의 항목을 다시 보여 준다 (닫힌 탭이면 다시 연다). 못 열면 false
   if (tabOf(p)) { flushAll(); state.active = p; state.selected = tabOf(p).kind === 'gallery' ? '' : p; persistTabs(); renderAll(); return true; }
   if (isGal(p)) { const t = cur(), abs = p.slice(4) || '/'; if (t?.kind === 'gallery') galGo(t, abs); else openGallery(abs); return true; }   // 갤러리는 같은 탭에서 폴더를 옮긴다
@@ -2220,12 +2406,13 @@ let navBusy = false;
 async function navStep(d) { // d: -1 뒤로, +1 앞으로
   if (navBusy) return; navBusy = true;
   try {
+    if (markStep(d)) return;   // 같은 파일 안에서 코드 이동(⌘B)한 것 먼저
     if (d < 0 && cur()?.kind === 'history' && histBack(cur())) return;   // 커밋 전체 diff 등 → 파일 히스토리로
     for (;;) {
       const j = nav.i + d; if (j < 0 || j >= nav.stack.length) break;
       nav.restoring = true; let ok = false;
       try { ok = await navOpen(nav.stack[j]); } catch {} finally { nav.restoring = false; }
-      if (ok) { nav.i = j; if (state.active) nav.stack[j] = state.active; navSave(); return; }
+      if (ok) { nav.i = j; if (state.active) nav.stack[j] = state.active; navSave(); hopTo(d); return; }
       nav.stack.splice(j, 1); if (d < 0) nav.i--;   // 지워진 파일 등 열 수 없는 항목은 빼고 계속
       navSave();
     }
@@ -2628,6 +2815,18 @@ function splitHtmlLines(html) {
   out.push(cur + '</span>'.repeat(open.length));
   return out;
 }
+// line 줄의 앞뒤 코드 (색칠, 그 줄 강조)
+function codePeek(content, path, line, before, after) {
+  const lines = content.split('\n'), from = Math.max(0, line - 1 - before), to = Math.min(lines.length, line - 1 + after);
+  const slice = lines.slice(from, to).join('\n'), lang = langOf(path);
+  const html = lang ? highlight(lang, slice) : slice.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const pv = el('div', { className: 'ff-pv' });
+  splitHtmlLines(html).forEach((h, k) => { // 한 줄 = (번호 + 줄바꿈되는 내용): 긴 줄도 잘리지 않고 번호/강조가 어긋나지 않는다
+    const n = from + k + 1, text = el('span', { className: 'pt' }); text.innerHTML = h || ' ';
+    pv.append(el('div', { className: 'pl' + (n === line ? ' cur' : '') }, el('span', { className: 'pnum', textContent: n }), text));
+  });
+  return pv;
+}
 async function selectHit(i) {
   if (i < 0 || !ff.items[i]) return; ff.sel = i; const it = ff.items[i];
   document.querySelectorAll('#ff-list .ff-hit.sel').forEach((n) => n.classList.remove('sel'));
@@ -2636,14 +2835,7 @@ async function selectHit(i) {
   try {
     if (ff.cache.path !== it.path) ff.cache = { path: it.path, text: (await api('GET', 'file', { path: it.path })).content };
     if (ff.sel !== i) return;
-    const lines = ff.cache.text.split('\n'), from = Math.max(0, it.line - 1 - 10), to = Math.min(lines.length, it.line - 1 + 16);
-    const slice = lines.slice(from, to).join('\n'), lang = langOf(it.path);
-    const html = lang ? highlight(lang, slice) : slice.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-    const pv = el('div', { className: 'ff-pv' });
-    splitHtmlLines(html).forEach((h, k) => { // 한 줄 = (번호 + 줄바꿈되는 내용): 긴 줄도 잘리지 않고 번호/강조가 어긋나지 않는다
-      const n = from + k + 1, text = el('span', { className: 'pt' }); text.innerHTML = h || ' ';
-      pv.append(el('div', { className: 'pl' + (n === it.line ? ' cur' : '') }, el('span', { className: 'pnum', textContent: n }), text));
-    });
+    const pv = codePeek(ff.cache.text, it.path, it.line, 10, 16);
     $('#ff-prev').replaceChildren(el('div', { className: 'ff-pv-h', textContent: it.path }), pv);
     pv.querySelector('.cur')?.scrollIntoView({ block: 'center' });
   } catch { $('#ff-prev').replaceChildren(el('div', { className: 'ff-pv-h', textContent: '미리보기를 불러올 수 없습니다' })); }

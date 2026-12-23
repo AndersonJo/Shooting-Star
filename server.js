@@ -18,6 +18,7 @@ const RUN = require('./run');
 const SECRET = require('./secret');
 const DB = require('./db');
 const QUERIES = require('./queries');
+const SYM = require('./public/symbols.js');
 const isUtf8 = require('buffer').isUtf8 || ((b) => b.equals(Buffer.from(b.toString('utf8'))));   // Node 18.14+
 
 const args = process.argv.slice(2);
@@ -867,6 +868,88 @@ async function searchFiles(root, o, signal) {
 }
 
 
+// ───────── 코드 이동 (⌘/Ctrl+B): 이름의 정의와 쓰인 곳 ─────────
+// 파일이 속한 git repo 안에서 이름을 통째로 찾아(rg) 줄마다 정의/쓰인 곳으로 나눈다 (symbols.js). 색인을 따로 만들지 않으므로 늘 지금 디스크의 내용이다.
+const SYM_REFS = 1000, SYM_DEFS = 300, SYM_LINE = 1000;
+async function symLines(base, fam, name, dirs, skip, signal, onLine) {   // onLine(rel, 줄번호, 글) 이 false 를 주면 멈춘다
+  const exts = SYM.extsOf(fam);
+  if (!RG) {
+    const set = new Set(exts), ix = indexes.get(base);
+    const all = ix?.ready ? indexFiles(ix) : (await walkAll(base)).files;
+    const files = all.filter((f) => set.has(path.extname(f).slice(1).toLowerCase()) && (!dirs.length || dirs.some((d) => f.startsWith(d + '/'))) && !skip.some((d) => f.startsWith(d + '/')));
+    let stop = false;
+    await mapLimit(files, 48, async (f) => {
+      if (stop || signal.aborted) return;
+      let text; try { const abs = path.join(base, f); if ((await fsp.stat(abs)).size > FILE_MAX) return; text = await fsp.readFile(abs, 'utf8'); } catch { return; }
+      if (!text.includes(name)) return;
+      text.split('\n').forEach((l, i) => { if (!stop && l.length <= SYM_LINE && l.includes(name) && onLine(f, i + 1, l) === false) stop = true; });
+    });
+    return;
+  }
+  await new Promise((resolve, reject) => {
+    const args = ['-n', '--null', '--no-heading', '--with-filename', '--color', 'never', '--hidden', '--max-filesize', '1M', '--max-columns', String(SYM_LINE), '-s', '-F'];
+    for (const e of exts) args.push('-g', '*.' + e);
+    for (const d of [...IGNORE, ...SEARCH_IGNORE]) args.push('-g', '!' + d);
+    for (const d of skip) args.push('-g', '!/' + d.replace(/[[\]{}*?!\\]/g, '\\$&') + '/');
+    args.push('-e', name, '--', ...(dirs.length ? dirs : ['.']), ...srcPkgDirs(base, dirs));
+    const child = spawn(RG, args, { cwd: base }), kill = () => { try { child.kill(); } catch {} };
+    let buf = '', err = '', done = false;
+    signal.addEventListener('abort', kill);
+    child.stderr.on('data', (d) => { err += d; });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', (d) => {
+      if (done) return;
+      buf += d; const lines = buf.split('\n'); buf = lines.pop();
+      for (const l of lines) {
+        const z = l.indexOf('\0'), c = l.indexOf(':', z + 1); if (z < 0 || c < 0) continue;
+        if (onLine(l.slice(0, z).replace(/^\.\//, ''), +l.slice(z + 1, c), l.slice(c + 1).replace(/\r$/, '')) === false) { done = true; kill(); return; }
+      }
+    });
+    child.on('error', reject);
+    child.on('close', (code) => (code > 1 && !done && !signal.aborted && /regex|glob/.test(err) ? reject(httpError(400, err.trim().split('\n')[0])) : resolve()));
+  });
+}
+async function symbolSearch(root, rel, { name, scope, defsOnly }, signal) {
+  const fam = SYM.famOf(rel); if (!fam || !name || name.length > 200 || /\s/.test(name)) throw httpError(400, 'bad symbol');
+  const abs = resolveSafe(root, rel), outside = root === path.parse(root).root;
+  let repo = null; for (let d = path.dirname(abs); ; d = path.dirname(d)) { if (fs.existsSync(path.join(d, '.git'))) { repo = d; break; } if (path.dirname(d) === d) break; }
+  const inside = repo && !outside && (repo === root || repo.startsWith(root + path.sep));   // repo 가 작업 폴더 안이면 작업 폴더 기준으로 (파일 인덱스를 같이 쓴다)
+  const base = outside ? repo || path.dirname(abs) : root, all = scope === 'all' || !inside;
+  const repoRel = inside ? path.relative(root, repo).split(path.sep).join('/') : '', cur = path.relative(base, abs).split(path.sep).join('/');
+  // worktree 의 사본은 뺀다: 지금 보는 쪽 하나만 (본래 repo 를 보고 있으면 그 안의 .claude/worktrees 등을 뺀다)
+  const fams = await worktreesOf(base).catch(() => []), skip = [];
+  for (const f of fams) {
+    const dirs = [...new Set([...(f.main === null ? [] : [f.main]), ...f.trees])], mine = dirs.filter((d) => !d || cur.startsWith(d + '/')).sort((a, b) => b.length - a.length)[0] ?? dirs[0];
+    for (const d of dirs) if (d && d !== mine && !mine.startsWith(d + '/')) skip.push(d);
+  }
+  const defs = [], refs = [], seen = new Set(); let refCount = 0, truncated = false;
+  const run = async (want, dirs, defsOnly_) => symLines(base, fam, want, dirs, skip, signal, (f, line, text) => {
+    const k = f + ':' + line; if (seen.has(k)) return; seen.add(k);
+    for (const col of SYM.occurs(text, want)) {
+      const c = SYM.classify(SYM.famOf(f) || '', text, col, want), it = { path: f, line, col, len: want.length, text, k: c.k, def: c.def, weak: c.weak };
+      if (c.def && c.k !== 'param') { if (defs.length < SYM_DEFS * 10) defs.push(it); else truncated = true; }
+      if (!defsOnly_) { refCount++; if (refs.length < SYM_REFS || f === cur) refs.push(it); else truncated = true; }
+    }
+    if (defsOnly_ && defs.length >= SYM_DEFS * 10) { truncated = true; return false; }
+  });
+  let where = all ? 'all' : 'repo';
+  await run(name, all || !repoRel ? [] : [repoRel], defsOnly);
+  const strong = () => defs.some((d) => !d.weak);
+  const bean = fam === 'java' && /^(?:get|set|is)([A-Z]\w*)$/.exec(name);   // Lombok: getter·setter 가 코드에 없으면 그 필드로
+  if (defsOnly && bean && !strong()) { seen.clear(); await run(bean[1][0].toLowerCase() + bean[1].slice(1), all || !repoRel ? [] : [repoRel], true); }
+  if (defsOnly && !strong() && !all && repoRel && !signal.aborted) { seen.clear(); where = 'all'; await run(name, [], true); }   // 이 repo 에 없으면 작업 폴더의 다른 repo 에서
+  // 정의마다 어느 type 안의 것인지, 함수 안의 지역 변수인지 (파일을 읽어 들여쓰기로 판단)
+  const rank = (d) => (d.path === cur ? 0 : 1) + (d.weak ? 4 : 0) + (d.k === 'type' || d.k === 'fn' ? 0 : 2);
+  const top = defs.sort((a, b) => rank(a) - rank(b)).slice(0, SYM_DEFS), byFile = new Map();
+  if (defs.length > top.length) truncated = true;
+  for (const d of top) { if (!byFile.has(d.path)) byFile.set(d.path, []); byFile.get(d.path).push(d); }
+  await mapLimit([...byFile], 16, async ([f, ds]) => {
+    try { const lines = (await fsp.readFile(path.join(base, f), 'utf8')).split('\n'), fm = SYM.famOf(f); for (const d of ds) if (fm) Object.assign(d, SYM.ownerOf(fm, lines, d.line - 1)); } catch {}
+  });
+  const out = (l) => l.map((d) => ({ ...d, path: path.join(base, d.path) }));
+  return { defs: out(top), refs: out(refs), refCount, truncated, scope: where, canWiden: !!(inside && repoRel), repo: repo ? path.basename(repo) : path.basename(base) };
+}
+
 // ───────── Git: 작업 폴더 안의 repo 들과 변경된 파일 ─────────
 const GIT_VIEW_ENV = { ...GIT_ENV, GIT_OPTIONAL_LOCKS: '0' };   // status 가 index.lock 을 잡아 사용자의 git 명령과 부딪히지 않게
 const git = (repo, args, opts = {}) => execP('git', ['-c', 'core.quotepath=off', '-C', repo, ...args], { env: /^(push|pull|fetch|ls-remote)$/.test(args[0]) ? gitSshEnv(repo, GIT_VIEW_ENV) : GIT_VIEW_ENV, maxBuffer: 16 << 20, ...opts });   // 원격과 통신하는 명령만 repo 의 ssh 설정을 확인한다
@@ -1684,6 +1767,11 @@ async function api(req, res, url, root) {
       }
       if (url.searchParams.getAll('dir').some((d) => d.replace(/\//g, '')) && !dirs.length) throw httpError(400, 'no such folder');
       return send(res, 200, await searchFiles(root, { dirs, q, cs: flag('case'), word: flag('word'), regex: flag('regex'), glob: url.searchParams.get('glob') || '', exts }, ac.signal));
+    }
+    case 'GET /api/symbol': { // 이름의 정의(defs)·쓰인 곳(refs). scope=all 이면 작업 폴더 전체, 아니면 그 파일의 repo
+      const ac = new AbortController(); res.on('close', () => { if (!res.writableEnded) ac.abort(); });
+      const g = (k) => url.searchParams.get(k) || '';
+      return send(res, 200, await symbolSearch(root, p, { name: g('name'), scope: g('scope'), defsOnly: g('defs') === '1' }, ac.signal));
     }
     case 'GET /api/files': {
       const ix = getIndex(root);

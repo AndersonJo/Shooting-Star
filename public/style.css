@@ -1372,3 +1372,20 @@ a.hv-a:hover { text-decoration: underline; }
 .md:not(.smart-doc) > * { margin-top: 0; margin-bottom: 0; }
 .md:not(.smart-doc) > * + * { margin-top: var(--lh); }
 .md:not(.smart-doc) > :last-child { margin-bottom: var(--lh); }
+
+/* 코드 이동 (⌘B) 목록 */
+#syms { position: fixed; z-index: 31; top: 10vh; left: 50%; transform: translateX(-50%); width: min(980px, 94vw); background: var(--bg3); border: 1px solid var(--bd); border-radius: 8px; box-shadow: 0 16px 48px rgba(0,0,0,.4); overflow: hidden; }
+#syms[hidden] { display: none; }
+.sy-h { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border-bottom: 1px solid var(--bd); font-size: 13px; color: var(--fg2); white-space: nowrap; }
+.sy-h b { color: var(--fg); font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; max-width: 30%; }
+.sy-h input { flex: 1; min-width: 80px; border: 0; outline: 0; background: transparent; color: var(--fg); font: 13px var(--sans); }
+.sy-l { max-height: 36vh; overflow: auto; padding: 4px; }
+.sy-r { display: flex; align-items: baseline; gap: 10px; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 12.5px; white-space: nowrap; }
+.sy-r:hover { background: var(--hover, var(--bg2)); } .sy-r.sel { background: var(--accent-bg); } .sy-r.cm { opacity: .6; }
+.sy-r .f { flex: none; width: 220px; overflow: hidden; text-overflow: ellipsis; color: var(--fg); } .sy-r .f i { font-style: normal; color: var(--accent); }
+.sy-r .c { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: pre; font-family: var(--mono); }
+.sy-r mark { background: var(--mark-bg); color: var(--mark-fg); border-radius: 2px; }
+.sy-r .g { flex: none; font-size: 11px; color: var(--fg2); } .sy-r .g.d { color: var(--accent); }
+.sy-r .d { flex: none; max-width: 210px; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--fg2); font-size: 11.5px; }
+.sy-0 { padding: 14px; color: var(--fg2); font-size: 13px; }
+.sy-p { height: 32vh; display: flex; flex-direction: column; border-top: 1px solid var(--bd); background: var(--bg); }
