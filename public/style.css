@@ -733,7 +733,7 @@ mark.fmd.cur { background: var(--accent); color: var(--bg); }
 .smart-doc { padding-bottom: 40vh; }
 .smart-doc .sb { position: relative; margin: 0 -10px; padding: 0 10px; border-radius: 6px; cursor: text; }   /* 블록 사이 간격은 파일의 빈 줄만큼만 (.sb-gap) — 빈 줄이 없으면 바로 붙는다 */
 .smart-doc .sb-gap { height: var(--lh); cursor: text; border-radius: 6px; }
-.smart-doc .sb:not(:has(.sb-ln)):hover, .smart-doc .sb-ln:hover, .smart-doc .sb-gap:hover { background: var(--hover); }   /* 문단·목록·인용은 한 줄씩 */
+.smart-doc .sb:not(:has(.sb-ln, [data-k])):hover, .smart-doc .sb-ln:hover, .smart-doc tr[data-k]:hover, .smart-doc :is(h1, h2)[data-k]:hover, .smart-doc .sb-gap:hover { background: var(--hover); }   /* 문단·목록·인용은 한 줄씩 */
 .smart-doc .sb.editing { background: var(--bg2); box-shadow: inset 2px 0 var(--accent); }
 .smart-doc .sb.editing.hang { box-shadow: none; } .smart-doc .sb.hang > .sb-ta { background: var(--bg2); box-shadow: -4px 0 var(--bg2), -6px 0 var(--accent); border-radius: 3px; }   /* 제목 편집: '##' 를 왼쪽 여백에 걸었으니 표시줄도 그 왼쪽에 */
 .smart-doc .sb > :first-child { margin-top: 0; } .smart-doc .sb > :last-child { margin-bottom: 0; }
@@ -750,6 +750,7 @@ mark.fmd.cur { background: var(--accent); color: var(--bg); }
 .smart-doc .sb-ln { display: block; border-radius: 3px; } .smart-doc .sb-ln0 { height: var(--lh); }   /* 문단의 한 줄 (스마트 편집은 줄 단위로 누르고 편집) */
 .smart-doc .sb.editing:has(.ln-edit) { background: none; box-shadow: none; }
 .smart-doc .ln-edit > .sb-ta { background: var(--bg2); box-shadow: -3px 0 var(--bg2), -5px 0 var(--accent); border-radius: 3px; }
+.smart-doc pre .sb-ta { line-height: inherit; tab-size: inherit; } .smart-doc .tr-edit td { padding: 4px 10px; }
 .sb-tail { color: var(--fg2); font-size: 12.5px; padding: 10px 0; cursor: text; opacity: 0; transition: opacity .15s; }
 .smart-doc:hover .sb-tail, .smart-doc .sb-tail:only-child { opacity: .75; }
 
