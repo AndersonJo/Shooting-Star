@@ -2600,6 +2600,37 @@ function scopeBox() {
   }) : [el('div', { className: 'st-note', textContent: '아직 없습니다.' })]));
   draw(); return box;
 }
+// 확장자별 기본 앱 (macOS 앱 전용). 고른 확장자만 바꾸고, 끄면 바꾸기 전에 쓰던 앱으로 되돌린다.
+// 같은 형식으로 묶이는 확장자(md·markdown, yaml·yml)는 macOS 가 함께 바꾼다. html 은 뺀다: 앱이 html 을 '기본 앱(브라우저)으로 열기' 로 열기 때문.
+const OPEN_EXTS = [['md', 'markdown'], ['txt'], ['json'], ['jsonl'], ['yaml', 'yml'], ['toml'], ['csv'], ['tsv'], ['sql'], ['log']];
+function defaultAppBox() {
+  const native = window.webkit?.messageHandlers?.defaultApps;
+  if (!native) return [el('div', { className: 'st-note', textContent: window.webkit?.messageHandlers?.theme ? '앱을 새 버전으로 다시 설치하고 다시 열면 여기에서 고를 수 있습니다.' : 'macOS 앱에서만 바꿀 수 있습니다.' })];
+  const grid = el('div', { className: 'st-grid' });
+  const groups = () => {
+    const known = new Set(OPEN_EXTS.flat());
+    const extra = [...new Set((settings.openExts || '').toLowerCase().split(/[\s,]+/).map((e) => e.replace(/^[.*]+/, '')))].filter((e) => /^[\w+-]+$/.test(e) && !known.has(e) && !/^x?html?$/.test(e));
+    return [...OPEN_EXTS, ...extra.map((e) => [e])];
+  };
+  const draw = async () => {
+    const gs = groups(); let infos; try { infos = await native.postMessage({ op: 'get', exts: gs.map((g) => g[0]) }); } catch { return; }
+    grid.replaceChildren(...gs.map((g, i) => {
+      const it = infos[i], name = g.map((e) => '.' + e).join(' ');
+      const cb = el('input', { type: 'checkbox', checked: it.mine }), sub = el('span', { className: 'st-s', textContent: it.app || '지정된 앱 없음' });
+      cb.onchange = async () => {
+        const on = cb.checked; cb.disabled = true; sub.textContent = 'macOS 확인 창에서 선택하세요…';
+        let r = null; try { r = await native.postMessage({ op: 'set', ext: g[0], on }); } catch {}
+        toast(r && r.mine === on ? `${name} → ${r.app}` : `${name}: 바뀌지 않았습니다`);
+        draw();
+      };
+      return el('label', { className: 'st-row', title: `${name} 을(를) 더블클릭하면 열리는 앱: ${it.app || '없음'}` }, cb, el('span', { className: 'st-l', textContent: name }), sub);
+    }));
+  };
+  const more = el('input', { className: 'st-custom', placeholder: '목록에 확장자 추가 (예: env, py, sh)', value: settings.openExts || '', spellcheck: false });
+  more.oninput = () => { settings.openExts = more.value; clearTimeout(more._t); more._t = setTimeout(() => { saveSettings(); draw(); }, 300); };
+  draw();
+  return [grid, more];
+}
 function openSettings() {
   let box = $('#settings');
   if (!box) { box = el('div', { id: 'settings' }); document.body.append(box); }
@@ -2674,6 +2705,7 @@ function openSettings() {
       el('div', { className: 'st-sec', textContent: '자동 저장 (외부에서 수정된 파일은 덮어쓰지 않습니다 · 메모는 항상 자동 저장)' }), autoOpts,
       el('div', { className: 'st-sec', textContent: '사이드바 최신 문서 개수 (최근 수정한 마크다운 문서, 1~50)' }), rcN,
       el('div', { className: 'st-sec', textContent: '기본 프로젝트 위치 (마지막으로 연 폴더가 없을 때 여기서 시작, 비우면 ~/projects)' }), root,
+      ...(state.platform === 'darwin' ? [el('div', { className: 'st-sec', textContent: '기본 앱: 체크한 확장자는 Finder 에서 더블클릭하면 shooting-star 로 열기 (끄면 원래 앱으로)' }), ...defaultAppBox()] : []),
       el('div', { className: 'st-sec', textContent: '내용 검색 (⌘/Ctrl+Shift+F) 대상 파일 형식' }),
       all, el('div', { className: 'st-grid' }, ...cats), custom,
       el('div', { className: 'st-note', textContent: '파일 마스크를 직접 입력하면 마스크가 우선합니다. 파일 이름 검색(Shift×2)은 항상 모든 파일을 대상으로 합니다.' }),
@@ -7011,6 +7043,10 @@ function openExternal(abs) {
   const inside = abs.startsWith(state.root + '/');
   openFile(inside ? abs.slice(state.root.length + 1) : '@ext' + abs);
 }
+// macOS 앱: Finder 에서 연 파일들. html 은 편집기로 연다 (기본 동작은 '기본 앱으로 열기' 라서 다시 여기로 돌아올 수 있다)
+window.onNativeOpenFiles = async (paths) => {
+  for (const abs of paths) await openFile(abs.startsWith(state.root + '/') ? abs.slice(state.root.length + 1) : '@ext' + abs, isHtml(abs) ? 'edit' : undefined);
+};
 async function pkLoad(pasted) {
   const inp = $('#pk-input'), raw = inp.value, cleaned = cleanPath(raw);
   if (pasted && pk.mode === 'file' && await tryGallery(cleaned)) return;   // 폴더 경로를 붙여넣음 → 이미지 갤러리
@@ -7175,4 +7211,5 @@ document.addEventListener('wheel', (e) => {
   connectEvents();   // 파일 변경 실시간 동기화
   let pendGal = null; try { pendGal = sessionStorage.getItem('ss:gallery'); sessionStorage.removeItem('ss:gallery'); } catch {}
   if (pendGal) { openGallery(pendGal); revealDirInTree(pendGal.replace(/\/+$/, '') || '/'); }   // 갤러리 하단 경로로 워크스페이스를 바꾼 경우: 갤러리를 이어서 열고 트리에 표시
+  window.webkit?.messageHandlers?.pageReady?.postMessage(1);   // macOS 앱: 이제 Finder 에서 연 파일을 받을 수 있다
 })();

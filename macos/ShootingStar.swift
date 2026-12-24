@@ -3,6 +3,7 @@
 import Cocoa
 import WebKit
 import ImageIO
+import UniformTypeIdentifiers
 
 struct Config: Decodable {
     let node: String?     // dev 설치: 고정 경로. 없으면 실행 시점에 찾는다.
@@ -91,6 +92,40 @@ final class FileDragSource: NSObject, NSDraggingSource {
     func draggingSession(_ s: NSDraggingSession, endedAt p: NSPoint, operation: NSDragOperation) { view?.releaseMouse() }
 }
 
+// 설정 → '기본 앱으로 열기': 확장자별 기본 앱을 읽고 바꾼다. 웹 UI 가 메시지를 보내고 답(Promise)을 받는다.
+//   { op: "get", exts: [..] }        → [{ ext, app, mine }]
+//   { op: "set", ext, on }           → { ext, app, mine }   (on=false: 바꾸기 전에 쓰던 앱으로 되돌림)
+// macOS 는 기본 앱을 바꿀 때마다 확인 창을 띄운다. 거기서 취소할 수도 있으므로 결과는 항상 실제 상태를 다시 읽어서 답한다.
+final class DefaultApps: NSObject, WKScriptMessageHandlerWithReply {
+    let ws = NSWorkspace.shared
+    func isMine(_ u: URL?) -> Bool { u.flatMap { Bundle(url: $0)?.bundleIdentifier } == Bundle.main.bundleIdentifier }
+    func info(_ ext: String) -> [String: Any] {
+        let app = UTType(filenameExtension: ext).flatMap { ws.urlForApplication(toOpen: $0) }
+        return ["ext": ext, "app": app?.deletingPathExtension().lastPathComponent ?? "", "mine": isMine(app)]
+    }
+    func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage, replyHandler reply: @escaping (Any?, String?) -> Void) {
+        guard let b = m.body as? [String: Any], let op = b["op"] as? String else { reply(nil, "bad request"); return }
+        if op == "get" { reply((b["exts"] as? [String] ?? []).map(info), nil); return }
+        guard op == "set", let ext = b["ext"] as? String, let on = b["on"] as? Bool, let type = UTType(filenameExtension: ext) else { reply(nil, "bad request"); return }
+        let now = ws.urlForApplication(toOpen: type), key = "prevApp." + type.identifier
+        if isMine(now) == on { reply(info(ext), nil); return }
+        let target: URL
+        if on {
+            target = Bundle.main.bundleURL
+        } else {   // 바꾸기 전 앱 → 없으면 이 형식을 여는 다른 앱 → 텍스트 편집기
+            let prev = UserDefaults.standard.string(forKey: key).map { URL(fileURLWithPath: $0) }.flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+            target = prev ?? ws.urlsForApplications(toOpen: type).first { !isMine($0) } ?? URL(fileURLWithPath: "/System/Applications/TextEdit.app")
+        }
+        ws.setDefaultApplication(at: target, toOpen: type) { _ in
+            DispatchQueue.main.async {
+                let r = self.info(ext)
+                if on, r["mine"] as? Bool == true { UserDefaults.standard.set(now?.path, forKey: key) }
+                reply(r, nil)
+            }
+        }
+    }
+}
+
 func loadConfig() -> Config {
     let url = Bundle.main.resourceURL!.appendingPathComponent("config.json")
     return try! JSONDecoder().decode(Config.self, from: try! Data(contentsOf: url))
@@ -101,6 +136,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     var ready = false                 // 서버가 떠서 창을 열 수 있는 상태
     var pending: [URL] = []           // 서버 준비 전에 요청된 URL
     var windows: [NSWindow] = []
+    var pendingFiles: [String] = []   // Finder 에서 연 파일 중 아직 화면에 넘기지 못한 것
+    let pagesReady = NSHashTable<WKWebView>.weakObjects()   // 초기화가 끝나 파일을 받을 수 있는 화면
+    let defaultApps = DefaultApps()
     var titleObservers: [NSKeyValueObservation] = []
     let dirtyJS = "typeof state !== 'undefined' && state.tabs.some(dirty)"
 
@@ -134,6 +172,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
               let target = URL(string: t), isLocal(target) else { return }   // 로컬 서버 주소만 허용
         if ready { open(target) } else { pending.append(target) }
     }
+
+    // MARK: 파일 열기 (Finder 더블클릭 / '다음으로 열기' / Dock 아이콘에 놓기) → 열려 있는 창에 탭으로
+    func application(_ s: NSApplication, openFiles files: [String]) {
+        pendingFiles += files
+        flushFiles()
+        s.reply(toOpenOrPrint: .success)
+    }
+    // 그 파일이 들어 있는 폴더를 연 창(가장 안쪽 폴더) → 없으면 지금 쓰는 창. 화면이 아직 준비되지 않았으면 'pageReady' 때 다시 온다.
+    func flushFiles() {
+        guard !pendingFiles.isEmpty else { return }
+        let ready = windows.filter { ($0.contentView as? WKWebView).map(pagesReady.contains) ?? false }
+        guard let front = ready.first(where: { $0.isKeyWindow }) ?? ready.last else { return }
+        func root(_ w: NSWindow) -> String {
+            guard let u = (w.contentView as? WKWebView)?.url else { return "" }
+            return URLComponents(url: u, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "root" }?.value ?? ""
+        }
+        var groups: [(NSWindow, [String])] = []
+        for f in pendingFiles {
+            let inside = ready.filter { let r = root($0); return !r.isEmpty && f.hasPrefix(r.hasSuffix("/") ? r : r + "/") }
+            let deepest = inside.map { root($0).count }.max()
+            let best = inside.filter { root($0).count == deepest }
+            let w = best.first { $0 === front } ?? best.last ?? front
+            if let i = groups.firstIndex(where: { $0.0 === w }) { groups[i].1.append(f) } else { groups.append((w, [f])) }
+        }
+        pendingFiles = []
+        for (w, fs) in groups {
+            guard let d = try? JSONSerialization.data(withJSONObject: fs), let j = String(data: d, encoding: .utf8) else { continue }
+            (w.contentView as? WKWebView)?.evaluateJavaScript("window.onNativeOpenFiles && window.onNativeOpenFiles(\(j)); 0", completionHandler: nil)
+            if w.isMiniaturized { w.deminiaturize(nil) }
+            w.makeKeyAndOrderFront(nil)
+        }
+        NSApp.activate(ignoringOtherApps: true)
+    }
+    func webView(_ wv: WKWebView, didStartProvisionalNavigation n: WKNavigation!) { pagesReady.remove(wv) }   // 새로고침 중에는 준비될 때까지 모아 둔다
 
     func applicationDidFinishLaunching(_ n: Notification) {
         buildMenu()
@@ -211,6 +283,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
         conf.userContentController.add(self, name: "fullscreen")   // 이미지 뷰어의 전체화면 요청
         conf.userContentController.add(self, name: "edit")         // 웹 UI 의 우클릭 메뉴: 잘라내기/복사/붙여넣기/전체 선택
         conf.userContentController.add(self, name: "dragArm")      // 갤러리 이미지 mousedown: 끌면 실제 파일로 나갈 경로 (배열)
+        conf.userContentController.add(self, name: "pageReady")    // 웹 UI 초기화 끝: Finder 에서 연 파일을 넘겨도 된다
+        conf.userContentController.addScriptMessageHandler(defaultApps, contentWorld: .page, name: "defaultApps")   // 설정: 확장자별 기본 앱
         let wv = DropWebView(frame: .zero, configuration: conf)
         wv.uiDelegate = self
         wv.navigationDelegate = self
@@ -247,6 +321,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKNaviga
     // MARK: 테마 — 웹이 "dark|light,#rrggbb" 를 보내면 창의 밝기와 배경색을 맞춘다 (제목 표시줄/깜빡임 방지)
     func userContentController(_ c: WKUserContentController, didReceive m: WKScriptMessage) {
         if m.name == "fullscreen" { (m.webView?.window)?.toggleFullScreen(nil); return }   // 이미지 뷰어: 창 전체화면 토글
+        if m.name == "pageReady" { if let wv = m.webView { pagesReady.add(wv) }; flushFiles(); return }
         if m.name == "dragArm" { (m.webView as? DropWebView)?.arm(m.body as? [String] ?? []); return }
         if m.name == "edit", let cmd = m.body as? String {   // 편집 메뉴와 같은 명령을 보낸다 (붙여넣기는 웹 API 로는 권한 팝업이 뜬다)
             let sel: [String: Selector] = ["paste": #selector(NSText.paste(_:)), "copy": #selector(NSText.copy(_:)), "cut": #selector(NSText.cut(_:)), "selectAll": #selector(NSText.selectAll(_:))]

@@ -73,6 +73,13 @@ cat > "$APP/Contents/Info.plist" <<PL
   <key>CFBundleURLName</key><string>shooting-star</string>
   <key>CFBundleURLSchemes</key><array><string>shooting-star</string></array>
 </dict></array>
+<!-- 파일을 열 수 있다고만 알린다 (Finder '다음으로 열기'에 나옴). Alternate 라서 설치만으로는 기본 앱이 바뀌지 않는다: 기본 앱은 설정 화면에서 고른 확장자만 바꾼다 -->
+<key>CFBundleDocumentTypes</key><array><dict>
+  <key>CFBundleTypeName</key><string>File</string>
+  <key>CFBundleTypeRole</key><string>Editor</string>
+  <key>LSHandlerRank</key><string>Alternate</string>
+  <key>LSItemContentTypes</key><array><string>public.data</string></array>
+</dict></array>
 </dict></plist>
 PL
 codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || true
