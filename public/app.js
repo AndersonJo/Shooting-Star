@@ -4726,7 +4726,17 @@ const loadWikiSoon = () => { clearTimeout(wiki.timer); wiki.timer = setTimeout(l
 // 바뀐 경로가 위키에 영향이 있는지 (위키 폴더 안의 것 — md 가 아니어도 폴더 이름 변경·삭제가 있을 수 있다)
 const wikiTouched = (p) => wiki.roots.some((r) => r.key === '' || p === r.key || p.startsWith(r.key + '/') || r.key.startsWith(p + '/'));
 const wikiNodeOf = (t) => (!t ? null : t.kind === 'wikidir' ? wiki.map.get(t.key) : t.kind === 'md' ? wiki.byFile.get(t.path) : null) || null;
-const wikiTitle = (t) => wikiNodeOf(t)?.title || (t.kind === 'wikidir' ? t.key.split('/').pop() : '');
+// 제목만으로는 못 찾으므로 파일명(폴더 페이지는 폴더명/)을 같이 보여 준다. 제목과 같으면 생략
+const wikiName = (n) => {
+  const name = n.key.split('/').pop();
+  return !name || name.replace(/\.(md|markdown)$/i, '') === n.title ? '' : name + (n.dir ? '/' : '');
+};
+// 탭·창 제목: 같은 제목의 문서가 또 있으면 파일명으로 구분
+const wikiTitle = (t) => {
+  const n = wikiNodeOf(t);
+  if (!n) return t.kind === 'wikidir' ? t.key.split('/').pop() : '';
+  return [...wiki.map.values()].some((x) => x !== n && x.title === n.title) ? wikiName(n) || n.title : n.title;
+};
 const wikiTrail = (n) => { const out = []; for (let p = wiki.parent.get(n.key); p; p = wiki.parent.get(p.key)) out.unshift(p); return out; };
 function openWikiNode(n) {
   if (n.children.length) { wikiOpen().add(n.key); saveWikiOpen(); }
@@ -4745,7 +4755,8 @@ function drawWiki() {
     const open = n.children.length && wikiOpen().has(n.key);
     const arrow = el('span', { className: 'arrow', textContent: n.children.length ? (open ? '▼' : '▶') : '' });
     const add = el('button', { className: 'wk-add', textContent: '＋', title: '하위 문서 추가' });
-    const row = el('div', { className: 'row' + (act && act.key === n.key ? ' sel' : '') + (depth ? '' : ' wk-root'), title: n.file || n.key || state.root }, arrow, el('span', { className: 'nm', textContent: (depth ? '' : '📚 ') + n.title }), add);
+    const row = el('div', { className: 'row' + (act && act.key === n.key ? ' sel' : '') + (depth ? '' : ' wk-root'), title: n.title + '\n' + (n.file || n.key || state.root) }, arrow,
+      el('span', { className: 'nm' }, el('span', { textContent: (depth ? '' : '📚 ') + n.title }), depth && wikiName(n) ? el('small', { textContent: wikiName(n) }) : ''), add);
     row.style.paddingLeft = 6 + depth * 14 + 'px';
     arrow.onclick = (e) => { e.stopPropagation(); if (!n.children.length) return openWikiNode(n); wikiOpen().has(n.key) ? wikiOpen().delete(n.key) : wikiOpen().add(n.key); saveWikiOpen(); drawWiki(); };
     add.onclick = (e) => { e.stopPropagation(); wikiNewPage(n.key); };
@@ -4770,9 +4781,9 @@ function markWiki() {
 function drawWikiBar() {
   const bar = $('#wikibar'), t = cur(), n = t && wikiNodeOf(t);
   bar.hidden = !n; if (!n) { bar.replaceChildren(); return; }
-  const link = (x) => el('button', { className: 'wk-link', textContent: x.title, onclick: () => openWikiNode(x) });
+  const link = (x) => el('button', { className: 'wk-link', textContent: x.title, title: wikiName(x), onclick: () => openWikiNode(x) }, wikiName(x) ? el('small', { textContent: wikiName(x) }) : '');
   const trail = el('div', { className: 'wk-trail' }, ...wikiTrail(n).flatMap((p) => [link(p), el('span', { className: 'wk-sep', textContent: '›' })]),
-    el('b', { textContent: n.title }), el('span', { className: 'sp' }), el('button', { textContent: '＋ 하위 문서', onclick: () => wikiNewPage(n.key) }));
+    el('b', { textContent: n.title }), el('small', { textContent: wikiName(n) }), el('span', { className: 'sp' }), el('button', { textContent: '＋ 하위 문서', onclick: () => wikiNewPage(n.key) }));
   const kids = n.children.length && t.kind !== 'wikidir' ? el('div', { className: 'wk-kids' }, el('span', { textContent: '하위 문서' }), ...n.children.map(link)) : '';
   bar.replaceChildren(trail, kids);
 }
@@ -4780,7 +4791,7 @@ function wikiDirView(t) {
   const n = wiki.map.get(t.key);
   if (!n) return el('div', { className: 'pane wk-page' }, el('p', { textContent: '페이지를 찾을 수 없습니다.' }));
   return el('div', { className: 'pane wk-page' }, el('h1', { textContent: n.title }),
-    ...n.children.map((c) => el('div', {}, el('button', { className: 'wk-link', textContent: c.title, onclick: () => openWikiNode(c) }))),
+    ...n.children.map((c) => el('div', {}, el('button', { className: 'wk-link', textContent: c.title, onclick: () => openWikiNode(c) }), el('small', { textContent: wikiName(c) }))),
     el('p', {}, el('button', { textContent: '본문 만들기 (README.md)', onclick: () => wikiCreate({ parent: n.key, index: true }) })));
 }
 async function wikiNewPage(parentKey) {
@@ -4823,17 +4834,22 @@ function wikiMenu(e, n, depth) {
       : ['위키에서 빼기 (파일은 그대로)', async () => { for (const s of scopes) if (/위키|wiki/i.test(s.name)) s.dirs = s.dirs.filter((d) => d !== abs); await saveScopes(); }],
   ]);
 }
-async function addWikiFolder() {
-  const sel = treeRows.get(state.selected)?.dataset.dir ? state.selected : 'wiki';   // 트리에서 폴더를 골라 두었으면 그 폴더
-  const rel = (await uiPrompt('위키로 지정할 폴더 (작업 폴더 기준)\n없으면 새로 만듭니다', sel, { ok: '지정' }))?.trim().replace(/^\/+|\/+$/g, '');
-  if (!rel) return;
+// 위키 폴더는 폴더 선택 창에서 고른다 (트리에서 폴더를 골라 두었으면 거기서 시작)
+function addWikiFolder() {
+  const sel = treeRows.get(state.selected)?.dataset.dir ? '/' + state.selected : '';
+  openPicker('wiki', state.root + sel + '/');
+}
+const insideRoot = (abs) => abs === state.root || abs.startsWith(state.root.replace(/\/$/, '') + '/');
+async function designateWiki(abs, create) {
+  closePicker();
   try {
-    const st = (await api('POST', 'stats', {}, { paths: [rel] }))[rel];
-    if (st && !st.dir) return toast('폴더가 아닙니다');
-    if (!st) { await api('POST', 'create', { path: rel }, { dir: true }); childrenCache.clear(); renderTree(); }
+    if (create) { await api('POST', 'create', { path: abs.slice(state.root.length + 1) }, { dir: true }); childrenCache.clear(); renderTree(); }
     let sc = scopes.find((x) => /위키|wiki/i.test(x.name)); if (!sc) scopes.push((sc = { name: '위키', dirs: [] }));
-    const abs = state.root + '/' + rel; if (!sc.dirs.includes(abs)) sc.dirs.push(abs);
-    wikiOpen().add(rel); saveWikiOpen(); await saveScopes();
+    if (!sc.dirs.includes(abs)) sc.dirs.push(abs);
+    wikiOpen().add(abs === state.root ? '' : abs.slice(state.root.length + 1)); saveWikiOpen();
+    await saveScopes();
+    if (!insideRoot(abs)) go(abs);   // 작업 폴더 밖: 그 폴더를 작업 폴더로 열어야 위키 탭에 보인다
+    else toast('위키로 지정함');
   } catch (e) { toast('지정하지 못했습니다: ' + e.message); }
 }
 $('#btn-wiki-refresh').onclick = loadWiki;
@@ -7198,7 +7214,7 @@ async function openPicker(mode = 'dir', initial, pasted) {
   if (mode === 'file' && pasted && initial != null && await tryGallery(initial)) return;
   closePalette(); if ($('#find') && !$('#find').hidden) closeFind();
   pk.mode = mode; $('#picker').hidden = false; const inp = $('#pk-input');
-  inp.placeholder = mode === 'file' ? '열 파일의 경로 (/path/to/file.md 또는 file:///…)' : '/path/to/folder';
+  inp.placeholder = mode === 'wiki' ? '위키로 지정할 폴더' : mode === 'file' ? '열 파일의 경로 (/path/to/file.md 또는 file:///…)' : '/path/to/folder';
   inp.value = initial != null ? cleanPath(initial) : (mode === 'file' && state.active && isExt(state.active) ? dirOf(absOf(state.active)) : state.root) + '/'; inp.focus(); await pruneRecents(); await pkLoad();
 }
 // 기본 폴더 빠른 이동 (홈 · 데스크탑 · 다운로드 · 문서): 누르면 입력창이 그 폴더로 → Enter / '▶ 이 폴더 열기' 로 열고, ⌘O 에서는 그 안의 파일을 고른다
@@ -7241,10 +7257,16 @@ async function pkLoad(pasted) {
       for (const f of hit) items.push({ label: '📄 ' + f, act: () => { closePicker(); openExternal(base + '/' + f); } });
       const nImg = (r.files || []).filter((f) => IMG_EXT.has(extOf(f))).length;   // 이미지가 있는 폴더: 갤러리 항목 (경로가 / 로 끝나면 맨 위)
       if (nImg) items[part ? 'push' : 'unshift']({ label: `🖼 이 폴더 이미지 보기 (${nImg}장)  ${state.platform === 'darwin' ? '⌘↵' : 'Ctrl+↵'}`, act: () => { closePicker(); openGallery(r.path); } });
-    } else items.push({ label: '▶ 이 폴더 열기: ' + r.path, openPath: r.path, act: () => go(r.path) });
+    } else if (pk.mode === 'dir') items.push({ label: '▶ 이 폴더 열기: ' + r.path, openPath: r.path, act: () => go(r.path) });
+    else if (!part) items.push({ label: (insideRoot(r.path) ? '📚 이 폴더를 위키로 지정: ' : '📚 위키로 지정하고 작업 폴더로 열기: ') + r.path, act: () => designateWiki(r.path) });
     if (r.parent) items.push({ label: '..', act: () => { $('#pk-input').value = r.parent.replace(/\/?$/, '/'); pkLoad(); } });
     for (const d of r.dirs) if (d.toLowerCase().startsWith(part))
       items.push({ label: '📁 ' + d, act: () => { $('#pk-input').value = base + '/' + d + '/'; pkLoad(); } });
+    if (pk.mode === 'wiki' && part) { // 없는 이름을 치면 새 폴더로 (작업 폴더 안에서만)
+      const name = v.slice(slash + 1);
+      items.sort((a, b) => (a.label === '..') - (b.label === '..'));
+      if (insideRoot(r.path) && !r.dirs.some((d) => d.toLowerCase() === part)) items.push({ label: '＋ 새 폴더를 만들고 위키로 지정: ' + name, act: () => designateWiki(base + '/' + name, true) });
+    }
   } catch { items.push({ label: '(존재하지 않는 경로)', act: () => {} }); }
   if (!part && pk.mode === 'dir') {
     const favItems = favs.filter((f) => !f.startsWith('f:')).map((f) => ({ label: '★ ' + f, act: () => go(f), remove: f }));
