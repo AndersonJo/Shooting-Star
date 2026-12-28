@@ -1389,3 +1389,25 @@ a.hv-a:hover { text-decoration: underline; }
 .sy-r .d { flex: none; max-width: 210px; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; color: var(--fg2); font-size: 11.5px; }
 .sy-0 { padding: 14px; color: var(--fg2); font-size: 13px; }
 .sy-p { height: 32vh; display: flex; flex-direction: column; border-top: 1px solid var(--bd); background: var(--bg); }
+
+/* ───────── 위키 ───────── */
+#sidebar.wiki > header, #sidebar.wiki > #favs, #sidebar.wiki > #recent, #sidebar.wiki > #tree-bar, #sidebar.wiki > #tree { display: none; }
+#wiki-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#wiki-view[hidden] { display: none; }
+#wiki-tree { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; }
+#wiki-tree .row { height: 26px; }
+#wiki-tree .row .nm { flex: 1; }
+#wiki-tree .wk-root .nm { font-weight: 600; }
+#wiki-tree .wk-add { visibility: hidden; flex: none; border: 0; background: none; padding: 0 5px; color: var(--fg2); }
+#wiki-tree .row:hover .wk-add { visibility: visible; }
+#wiki-tree .wk-add:hover { color: var(--fg); }
+.wk-empty { padding: 10px 12px; color: var(--fg2); line-height: 1.6; }
+#wikibar { padding: 4px 12px; border-bottom: 1px solid var(--bd); background: var(--bg); font-size: 12.5px; }
+#wikibar[hidden] { display: none; }
+.wk-trail, .wk-kids { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.wk-trail .sp { flex: 1; }
+.wk-kids { padding-top: 2px; max-height: 66px; overflow: auto; }
+.wk-kids > span, .wk-sep { color: var(--fg2); }
+button.wk-link { border: 0; background: none; padding: 0 3px; color: var(--accent); cursor: pointer; }
+button.wk-link:hover { background: none; text-decoration: underline; }
+.wk-page { flex: 1; overflow: auto; padding: 24px 32px; line-height: 2; }

@@ -18,6 +18,7 @@ const RUN = require('./run');
 const SECRET = require('./secret');
 const DB = require('./db');
 const QUERIES = require('./queries');
+const WIKI = require('./wiki');
 const SYM = require('./public/symbols.js');
 const isUtf8 = require('buffer').isUtf8 || ((b) => b.equals(Buffer.from(b.toString('utf8'))));   // Node 18.14+
 
@@ -83,7 +84,7 @@ const REPO = 'AndersonJo/Shooting-Star';
 const VERSION = (() => { try { return require('./package.json').version; } catch { return '0.0.0'; } })();
 const cmpVer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 // 서버 코드의 지문: 버전은 그대로여도 코드가 바뀌면(git pull 등) 이전 코드로 떠 있는 서버를 알아볼 수 있다
-const BUILD = crypto.createHash('sha1').update(fs.readFileSync(__filename)).update(fs.readFileSync(path.join(__dirname, 'run.js'))).update(fs.readFileSync(path.join(__dirname, 'db.js'))).digest('hex').slice(0, 12);
+const BUILD = crypto.createHash('sha1').update(fs.readFileSync(__filename)).update(fs.readFileSync(path.join(__dirname, 'run.js'))).update(fs.readFileSync(path.join(__dirname, 'db.js'))).update(fs.readFileSync(path.join(__dirname, 'wiki.js'))).digest('hex').slice(0, 12);
 let updateCache = { t: 0, data: null };
 const API_BASE = process.env.SS_GITHUB_API || 'https://api.github.com';
 // 설치 방식: git(소스) / brew(cask) / app(zip 으로 설치한 앱) / deb / unknown — 업데이트 방법이 다르다
@@ -1808,6 +1809,14 @@ async function api(req, res, url, root) {
       if (!ix.ready) await ix.building;
       else if (!ix.watcher && Date.now() - ix.ts > 10000) await rebuild(root, ix);
       return send(res, 200, await headingsOf(root, ix));
+    }
+    case 'GET /api/wiki': // 위키 탭: 위키 폴더들의 페이지 트리 (제목 = 문서의 # 제목). 늘 디스크를 직접 훑어 방금 만든 것도 바로 보인다
+      return send(res, 200, await WIKI.tree({ root, scopes: readScopes(), walkAll, parseHeadings }));
+    case 'POST /api/wiki/new': { // 새 페이지 { parent, title } — 부모가 .md 하나면 폴더(README.md)로 바꾼 뒤 그 안에
+      const body = JSON.parse(await readBody(req));
+      const r = await WIKI.create({ root, scopes: readScopes(), walkAll, resolveSafe }, body);
+      markDirty(root);
+      return send(res, 200, r);
     }
     case 'GET /api/recent-docs': {
       const ix = getIndex(root);

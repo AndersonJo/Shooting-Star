@@ -218,7 +218,7 @@ $('#filter-info').onclick = () => openSettings();
 const wsKey = (k) => `ws:${state.root}:${k}`; // 폴더(워크스페이스)별 탭/펼침 상태
 const persistTabs = () => {
   if (!state.root) return;
-  store.set(wsKey('tabs'), state.tabs.filter((t) => t.kind !== 'diff' && t.kind !== 'history' && t.kind !== 'run' && t.kind !== 'sql' && !isDrop(t.path)).map((t) => ({ path: t.path, mode: t.mode, ...(t.preview ? { preview: true } : {}) })));
+  store.set(wsKey('tabs'), state.tabs.filter((t) => t.kind !== 'diff' && t.kind !== 'history' && t.kind !== 'run' && t.kind !== 'sql' && t.kind !== 'wikidir' && !isDrop(t.path)).map((t) => ({ path: t.path, mode: t.mode, ...(t.preview ? { preview: true } : {}) })));
   store.set(wsKey('active'), state.active);
   store.set(wsKey('expanded'), [...state.expanded]);
 };
@@ -234,7 +234,7 @@ let treeSeq = 0;
 function treePins() {
   const t = cur(); if (!t) return null;
   if (t.kind === 'gallery') { const d = t.dir; return d === state.root ? { dir: '' } : d.startsWith(state.root + '/') ? { dir: d.slice(state.root.length + 1) } : null; }
-  if (['diff', 'history', 'run', 'sql'].includes(t.kind) || isMemo(t.path) || isExt(t.path) || isDrop(t.path)) return null;
+  if (['diff', 'history', 'run', 'sql', 'wikidir'].includes(t.kind) || isMemo(t.path) || isExt(t.path) || isDrop(t.path)) return null;
   return { file: t.path };
 }
 // 트리는 행 요소를 경로별로 기억해 두고 다시 쓴다: 구조(깊이·펼침·git 표시)가 같은 행은 그대로 두고 선택·dirty 표시만 바꾸며,
@@ -591,7 +591,7 @@ async function reload(t = cur()) {
 //  · 트리: 바뀐 폴더만 다시 읽기   · 열린 탭: 저장 안 한 변경이 없으면 자동 반영, 있으면 ⚠ 충돌 표시(저장 시 덮어쓰기 확인)
 let pendingPvScroll = null;
 async function syncTab(t) {
-  if (!t || t.kind === 'image' || t.kind === 'file' || t.kind === 'diff' || t.kind === 'history' || t.kind === 'run' || t.kind === 'sql' || t.kind === 'gallery' || (isMemo(t.path) || isExt(t.path)) && t.path !== state.active) return;
+  if (!t || t.kind === 'image' || t.kind === 'file' || t.kind === 'diff' || t.kind === 'history' || t.kind === 'run' || t.kind === 'sql' || t.kind === 'gallery' || t.kind === 'wikidir' || (isMemo(t.path) || isExt(t.path)) && t.path !== state.active) return;
   if (Date.now() - (t._savedAt || 0) < 1500) return;   // 방금 우리가 저장한 파일의 변경 이벤트는 무시
   try {
     const f = await api('GET', 'file', { path: t.path });
@@ -700,7 +700,7 @@ function onFsFlush() {
     renderTree();
     const set = d.all ? null : new Set(d.paths);
     for (const t of state.tabs) {
-      if (t.kind === 'run' || t.kind === 'sql' || t.kind === 'history') continue;
+      if (t.kind === 'run' || t.kind === 'sql' || t.kind === 'history' || t.kind === 'wikidir') continue;
       if (t.kind === 'gallery') { if (d.all && t.path === state.active) galRefresh(t); continue; }   // 갤러리는 따로 감시한다 (창으로 돌아오면 다시 읽기)
       if (t.kind === 'diff') { t.stale = true; if (t.path === state.active) renderContent(); continue; }   // 열려 있는 diff 는 다시 계산
       if (t.kind === 'image') { if (set) { if (set.has(t.path)) imgReload(t); } else imgCheck(t); continue; }
@@ -709,6 +709,7 @@ function onFsFlush() {
     }
     if (isMemo(state.active) || isExt(state.active)) syncTab(cur());
     refreshMemos(); refreshGit(); loadRecentSoon();
+    if (d.all || d.paths.some((p) => wikiTouched(p))) loadWikiSoon();
   })();
 }
 function connectEvents() {
@@ -740,8 +741,8 @@ function renderTabs() {
   box.replaceChildren(...state.tabs.map((t) => {
     const x = el('span', { className: 'x', title: '닫기 (⌘W)' });
     x.onclick = (e) => { e.stopPropagation(); closeTab(t.path); };
-    const tab = el('div', { className: 'tab' + (t.path === state.active ? ' active' : '') + (dirty(t) ? ' dirty' : '') + (t.conflict ? ' conflict' : '') + (t.missing ? ' missing' : '') + (t.preview ? ' preview' : ''), title: (t.kind === 'gallery' ? `이미지: ${t.dir}` + (t.preview ? '\n트리에서 연 미리보기 탭 — 트리에서 다른 폴더를 누르면 이 탭에서 바뀝니다' : '') : t.kind === 'diff' ? `${t.repoName}: ${t.file} — 변경 내용` : t.kind === 'history' ? histTitle(t) : t.kind === 'run' ? `Run: ${t.name}` : t.kind === 'sql' ? `SQL: ${t.connName}` : t.path) + (t.conflict ? '  — 외부에서도 수정됨' : '') + (t.missing ? '  — 삭제/이동됨' : '') },
-      el('span', { textContent: t.kind === 'gallery' ? '🖼 ' + (t.dir.split('/').pop() || '/') : isMemo(t.path) ? (memoTitle(t.content) || '새 메모') : t.kind === 'diff' ? t.file.split('/').pop() + ' (diff)' : t.kind === 'history' ? histLabel(t) : t.kind === 'run' ? '▶ ' + t.name : t.kind === 'sql' ? '🗄 ' + t.connName + (t.n > 1 ? ' #' + t.n : '') : t.path.split('/').pop() }), x);
+    const tab = el('div', { className: 'tab' + (t.path === state.active ? ' active' : '') + (dirty(t) ? ' dirty' : '') + (t.conflict ? ' conflict' : '') + (t.missing ? ' missing' : '') + (t.preview ? ' preview' : ''), title: (t.kind === 'gallery' ? `이미지: ${t.dir}` + (t.preview ? '\n트리에서 연 미리보기 탭 — 트리에서 다른 폴더를 누르면 이 탭에서 바뀝니다' : '') : t.kind === 'diff' ? `${t.repoName}: ${t.file} — 변경 내용` : t.kind === 'history' ? histTitle(t) : t.kind === 'run' ? `Run: ${t.name}` : t.kind === 'sql' ? `SQL: ${t.connName}` : t.kind === 'wikidir' ? t.key || state.root : t.path) + (t.conflict ? '  — 외부에서도 수정됨' : '') + (t.missing ? '  — 삭제/이동됨' : '') },
+      el('span', { textContent: t.kind === 'gallery' ? '🖼 ' + (t.dir.split('/').pop() || '/') : isMemo(t.path) ? (memoTitle(t.content) || '새 메모') : t.kind === 'diff' ? t.file.split('/').pop() + ' (diff)' : t.kind === 'history' ? histLabel(t) : t.kind === 'run' ? '▶ ' + t.name : t.kind === 'sql' ? '🗄 ' + t.connName + (t.n > 1 ? ' #' + t.n : '') : wikiTitle(t) || t.path.split('/').pop() }), x);
     tab.onclick = () => { flushAll(); state.active = t.path; state.selected = t.kind === 'gallery' ? '' : t.path; persistTabs(); renderAll(); };
     tab.onauxclick = (e) => e.button === 1 && closeTab(t.path);
     tab.oncontextmenu = (e) => { // 탭 우클릭: 닫기 / 다른 탭 모두 닫기 / 오른쪽 탭 모두 닫기 / 모두 닫기
@@ -754,8 +755,8 @@ function renderTabs() {
         ['오른쪽 탭 모두 닫기', () => closeTabs(right), right.length ? '' : 'disabled'],
         ['모두 닫기', () => closeTabs(state.tabs.map((x) => x.path))],
         '-',
-        ...(isDrop(t.path) ? [] : [['경로 복사', () => copy(absOf(t.path), '전체 경로 복사됨')]]),
-        ...(isMemo(t.path) || isExt(t.path) || isDrop(t.path) ? [] : isGal(t.path) ? [[`${FM}에서 열기`, () => revealPath('@ext' + t.dir, 'reveal')]] : [[`${FM}에서 보기`, () => revealPath(t.path, 'reveal')]]),
+        ...(isDrop(t.path) || t.kind === 'wikidir' ? [] : [['경로 복사', () => copy(absOf(t.path), '전체 경로 복사됨')]]),
+        ...(isMemo(t.path) || isExt(t.path) || isDrop(t.path) || t.kind === 'wikidir' ? [] : isGal(t.path) ? [[`${FM}에서 열기`, () => revealPath('@ext' + t.dir, 'reveal')]] : [[`${FM}에서 보기`, () => revealPath(t.path, 'reveal')]]),
         ...(gitable(t) ? ['-', ['Git', null, '', gitMenu({ path: t.path, isDir: false })]] : t.kind === 'history' ? ['-', ['Git 히스토리 새로고침', () => histReload(t)]] : []),
       ].map((it) => (it === '-' ? ['-'] : it)));
     };
@@ -763,7 +764,7 @@ function renderTabs() {
   }));
   box.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   navSync();   // 뒤로/앞으로 기록
-  document.title = (cur() ? (cur().kind === 'history' ? histLabel(cur()) : cur().kind === 'diff' ? cur().file.split('/').pop() + ' (diff)' : cur().path.split('/').pop()) + (dirty(cur()) ? ' ●' : '') + ' — ' : '') + 'shooting-star';
+  document.title = (cur() ? (cur().kind === 'history' ? histLabel(cur()) : cur().kind === 'diff' ? cur().file.split('/').pop() + ' (diff)' : wikiTitle(cur()) || cur().path.split('/').pop()) + (dirty(cur()) ? ' ●' : '') + ' — ' : '') + 'shooting-star';
 }
 
 function btn(label, title, onclick, cls = '') {
@@ -772,7 +773,9 @@ function btn(label, title, onclick, cls = '') {
 function renderToolbar() {
   const bar = $('#toolbar'); const t = cur();
   drawPath(t);   // 전체 경로는 하단 상태바에 표시
+  drawWikiBar(); markWiki();
   if (!t) { bar.replaceChildren(); return; }
+  if (t.kind === 'wikidir') { bar.replaceChildren(); return; }
   if (t.kind === 'run' || t.kind === 'sql') { bar.replaceChildren(el('span', { className: 'path' })); return; }
   if (t.kind === 'gallery') {
     const d = t.g?.data, FM = state.platform === 'darwin' ? 'Finder' : '파일 관리자', sort = galSort(), names = store.get('galNames', true);
@@ -866,7 +869,7 @@ function minify() {
 
 function validate() {
   const t = cur(); const pos = $('#st-pos'); pos.textContent = '';
-  if (t && (t.kind === 'run' || t.kind === 'sql')) return setStatus('');
+  if (t && (t.kind === 'run' || t.kind === 'sql' || t.kind === 'wikidir')) return setStatus('');
   if (t && t.kind === 'gallery') {
     const d = t.g?.data, s = t.g?.tileList[t.g.sel]?._it, many = t.g?.picked.size > 1 ? galPicked(t) : null;
     const selTxt = many ? `${many.length}장 선택 · ${fmtSize(many.reduce((a, x) => a + x._it.size, 0))}` : s && t.g.picked.has(s.name) ? `${s.name}${s.w ? `  ${s.w}×${s.h}` : ''}  ${fmtSize(s.size)}` : '';
@@ -922,6 +925,7 @@ function renderContent() {
   if (t.kind === 'file') { box.replaceChildren(fileViewer(t)); validate(); return; }
   if (t.kind === 'run') { const fresh = !t.dom; box.replaceChildren(runView(t)); if (!fresh) t.refreshWhere?.(); validate(); if (fb.open) { placeFindBar(); runFileFind(true); } return; }
   if (t.kind === 'sql') { box.replaceChildren(sqlView(t)); validate(); return; }
+  if (t.kind === 'wikidir') { box.replaceChildren(wikiDirView(t)); validate(); return; }
   if (t.kind === 'history') { const v = historyView(t); if (box.firstChild !== v || box.childNodes.length !== 1) { box.replaceChildren(v); histRestoreScroll(t); } validate(); if (fb.open) { placeFindBar(); runFileFind(true); } return; }
   if (t.blame) { box.replaceChildren(blameView(t)); validate(); if (fb.open) { placeFindBar(); runFileFind(true); } return; }
   if (t.kind === 'diff') { box.replaceChildren(diffView(t)); validate(); if (fb.open) { placeFindBar(); runFileFind(true); } return; }
@@ -1660,7 +1664,7 @@ $('#btn-new-dir').onclick = () => createEntry(state.selected && !tabOf(state.sel
 // '전체' 로 찾아도 이 폴더들의 결과가 먼저 나온다. 서버는 이 폴더들을 먼저 인덱싱한다
 let scopes = [];
 const loadScopes = async () => { try { scopes = await api('GET', 'search-scopes'); } catch { scopes = []; } };
-const saveScopes = async () => { scopes = await api('PUT', 'search-scopes', {}, scopes.filter((x) => x.dirs.length)); };
+const saveScopes = async () => { scopes = await api('PUT', 'search-scopes', {}, scopes.filter((x) => x.dirs.length)); loadWiki(); };
 // 이 워크스페이스에서 쓸 수 있는 범위: [{ name, rels }] (워크스페이스 안의 폴더만, 상대 경로)
 const liveScopes = () => scopes.map((x) => ({ name: x.name, rels: x.dirs.filter((d) => d.startsWith(state.root + '/')).map((d) => d.slice(state.root.length + 1)) })).filter((x) => x.rels.length);
 const prioRels = () => liveScopes().flatMap((x) => x.rels);
@@ -2428,6 +2432,7 @@ async function navOpen(p) { // 기록의 항목을 다시 보여 준다 (닫힌 
     const a = abs + (rel ? '/' + rel : ''), src = a === state.root ? '' : a.startsWith(state.root + '/') ? a.slice(state.root.length + 1) : '@ext' + a;
     await openHistory({ path: src, scope }); return state.active === p;
   }
+  if (p.startsWith('@wiki/')) { if (!wiki.map.has(p.slice(6))) return false; openWikiDir(p.slice(6)); return true; }
   if (/^@(run|sql|diff)\//.test(p)) return false;   // 닫은 실행/SQL/diff 탭은 다시 열 수 없다
   await openFile(p, isHtml(p) ? 'edit' : undefined); return state.active === p;   // 닫은 HTML 탭은 편집기 탭이었다
 }
@@ -4701,6 +4706,143 @@ function sqlView(t) {
   return box;
 }
 
+// ───────── 위키 (왼쪽 아이콘 바) ─────────
+// 지정한 폴더(이름에 '위키' 가 든 검색 범위)를 파일명이 아니라 문서 제목으로 보여 준다. 폴더 = 페이지(본문은 README.md). 트리는 서버(wiki.js)가 만든다.
+// key = 페이지의 폴더 경로 또는 .md 경로, '@wiki/<key>' = 본문 없는 폴더 페이지의 탭
+const wiki = { roots: [], map: new Map(), byFile: new Map(), parent: new Map(), open: null, last: undefined, seq: 0, timer: 0 };
+const wikiOpen = () => (wiki.open ||= new Set(store.get(wsKey('wikiOpen'), [])));
+const saveWikiOpen = () => store.set(wsKey('wikiOpen'), [...wikiOpen()]);
+async function loadWiki() {
+  const seq = ++wiki.seq;
+  let r; try { r = await api('GET', 'wiki'); } catch (e) { toast('위키를 읽지 못했습니다: ' + e.message); return; }
+  if (seq !== wiki.seq) return;
+  wiki.roots = r.roots; wiki.map.clear(); wiki.byFile.clear(); wiki.parent.clear();
+  const walk = (n, up) => { wiki.map.set(n.key, n); wiki.parent.set(n.key, up); if (n.file) wiki.byFile.set(n.file, n); n.children.forEach((c) => walk(c, n)); };
+  wiki.roots.forEach((n) => { walk(n, null); if (!store.get(wsKey('wikiOpen'), null)) wikiOpen().add(n.key); });
+  drawWiki(); if (state.tabs.length) renderTabs(); drawWikiBar();
+  const t = cur(); if (t?.kind === 'wikidir') renderContent();
+}
+const loadWikiSoon = () => { clearTimeout(wiki.timer); wiki.timer = setTimeout(loadWiki, 200); };
+// 바뀐 경로가 위키에 영향이 있는지 (위키 폴더 안의 것 — md 가 아니어도 폴더 이름 변경·삭제가 있을 수 있다)
+const wikiTouched = (p) => wiki.roots.some((r) => r.key === '' || p === r.key || p.startsWith(r.key + '/') || r.key.startsWith(p + '/'));
+const wikiNodeOf = (t) => (!t ? null : t.kind === 'wikidir' ? wiki.map.get(t.key) : t.kind === 'md' ? wiki.byFile.get(t.path) : null) || null;
+const wikiTitle = (t) => wikiNodeOf(t)?.title || (t.kind === 'wikidir' ? t.key.split('/').pop() : '');
+const wikiTrail = (n) => { const out = []; for (let p = wiki.parent.get(n.key); p; p = wiki.parent.get(p.key)) out.unshift(p); return out; };
+function openWikiNode(n) {
+  if (n.children.length) { wikiOpen().add(n.key); saveWikiOpen(); }
+  if (n.file) openFile(n.file); else openWikiDir(n.key);
+  drawWiki();
+}
+function openWikiDir(key) {
+  const p = '@wiki/' + key; flushAll();
+  if (!tabOf(p)) state.tabs.push({ path: p, kind: 'wikidir', key, content: '', orig: '', mtime: 0, mode: 'view' });
+  state.active = p; state.selected = ''; persistTabs(); renderAll();
+}
+function drawWiki() {
+  const box = $('#wiki-tree'); if (!box || $('#wiki-view').hidden) return;
+  const act = wikiNodeOf(cur()), rows = [];
+  const walk = (n, depth) => {
+    const open = n.children.length && wikiOpen().has(n.key);
+    const arrow = el('span', { className: 'arrow', textContent: n.children.length ? (open ? '▼' : '▶') : '' });
+    const add = el('button', { className: 'wk-add', textContent: '＋', title: '하위 문서 추가' });
+    const row = el('div', { className: 'row' + (act && act.key === n.key ? ' sel' : '') + (depth ? '' : ' wk-root'), title: n.file || n.key || state.root }, arrow, el('span', { className: 'nm', textContent: (depth ? '' : '📚 ') + n.title }), add);
+    row.style.paddingLeft = 6 + depth * 14 + 'px';
+    arrow.onclick = (e) => { e.stopPropagation(); if (!n.children.length) return openWikiNode(n); wikiOpen().has(n.key) ? wikiOpen().delete(n.key) : wikiOpen().add(n.key); saveWikiOpen(); drawWiki(); };
+    add.onclick = (e) => { e.stopPropagation(); wikiNewPage(n.key); };
+    row.onclick = () => openWikiNode(n);
+    row.oncontextmenu = (e) => { e.preventDefault(); wikiMenu(e, n, depth); };
+    rows.push(row);
+    if (open) n.children.forEach((c) => walk(c, depth + 1));
+  };
+  wiki.roots.forEach((n) => walk(n, 0));
+  if (!rows.length) {
+    const pick = el('button', { textContent: '위키 폴더 지정…', onclick: addWikiFolder });
+    rows.push(el('div', { className: 'wk-empty' }, el('p', { textContent: '이 작업 폴더에 위키로 지정한 폴더가 없습니다.' }), pick, el('p', { textContent: '파일 트리에서 폴더 우클릭 → 📚 위키 로도 지정할 수 있습니다.' })));
+  }
+  const scroll = box.scrollTop; box.replaceChildren(...rows); box.scrollTop = scroll;
+}
+// 보는 문서가 바뀌면 위키 트리에서도 그 위치를 펼쳐 표시한다
+function markWiki() {
+  const n = wikiNodeOf(cur()), key = n ? n.key : undefined;
+  if (key !== wiki.last) { wiki.last = key; if (n) { wikiTrail(n).forEach((p) => wikiOpen().add(p.key)); saveWikiOpen(); } drawWiki(); }
+}
+// 문서 위의 줄: 상위 페이지 경로 · ＋ 하위 문서 · 하위 문서 목록
+function drawWikiBar() {
+  const bar = $('#wikibar'), t = cur(), n = t && wikiNodeOf(t);
+  bar.hidden = !n; if (!n) { bar.replaceChildren(); return; }
+  const link = (x) => el('button', { className: 'wk-link', textContent: x.title, onclick: () => openWikiNode(x) });
+  const trail = el('div', { className: 'wk-trail' }, ...wikiTrail(n).flatMap((p) => [link(p), el('span', { className: 'wk-sep', textContent: '›' })]),
+    el('b', { textContent: n.title }), el('span', { className: 'sp' }), el('button', { textContent: '＋ 하위 문서', onclick: () => wikiNewPage(n.key) }));
+  const kids = n.children.length && t.kind !== 'wikidir' ? el('div', { className: 'wk-kids' }, el('span', { textContent: '하위 문서' }), ...n.children.map(link)) : '';
+  bar.replaceChildren(trail, kids);
+}
+function wikiDirView(t) {
+  const n = wiki.map.get(t.key);
+  if (!n) return el('div', { className: 'pane wk-page' }, el('p', { textContent: '페이지를 찾을 수 없습니다.' }));
+  return el('div', { className: 'pane wk-page' }, el('h1', { textContent: n.title }),
+    ...n.children.map((c) => el('div', {}, el('button', { className: 'wk-link', textContent: c.title, onclick: () => openWikiNode(c) }))),
+    el('p', {}, el('button', { textContent: '본문 만들기 (README.md)', onclick: () => wikiCreate({ parent: n.key, index: true }) })));
+}
+async function wikiNewPage(parentKey) {
+  const p = wiki.map.get(parentKey); if (!p) return;
+  const title = (await uiPrompt('새 문서\n위치: ' + p.title, '', { placeholder: '제목', ok: '만들기' }))?.trim();
+  if (title) await wikiCreate({ parent: p.key, title });
+}
+async function wikiCreate(body) {
+  try {
+    await flushAll();   // 부모 문서를 옮기거나 링크를 고치기 전에 입력한 것을 먼저 저장
+    const leaf = body.index ? null : tabOf(body.parent);
+    if (leaf && !await settleTab(leaf)) return toast('저장되지 않은 변경이 있어 만들지 않았습니다');
+    const r = await api('POST', 'wiki/new', {}, body);
+    const dirTab = body.index && tabOf('@wiki/' + body.parent);
+    if (dirTab) state.tabs.splice(state.tabs.indexOf(dirTab), 1);
+    if (r.moved) { // X.md → X/README.md: 열린 탭과 링크가 고쳐진 문서를 다시 읽는다
+      const { from, to, changed } = r.moved;
+      for (const [old, now] of [[from, to], ...changed.map((f) => [f, f])]) {
+        const t = tabOf(old); if (!t) continue;
+        const f = await api('GET', 'file', { path: now });
+        if (state.active === old) state.active = now;
+        t.path = now; t.content = t.orig = f.content; t.mtime = f.mtime; t._view = null; t._cm = null;
+      }
+      if (state.selected === from) state.selected = to;
+      if (wikiOpen().delete(from)) wikiOpen().add(dirOf(to));
+    }
+    wikiOpen().add(r.moved ? dirOf(r.moved.to) : body.parent); saveWikiOpen();
+    childrenCache.clear(); await loadWiki();
+    await openFile(r.path, 'smart');
+  } catch (e) { toast('만들 수 없음: ' + e.message); }
+}
+function wikiMenu(e, n, depth) {
+  const abs = n.key ? state.root + '/' + n.key : state.root;
+  showMenu(e.clientX, e.clientY, [
+    ['하위 문서 추가', () => wikiNewPage(n.key)],
+    ['파일 트리에서 보기', () => { setView('files', true); revealInTree(n.file || n.key, !n.file); }],
+    ['경로 복사', () => copy(n.file ? state.root + '/' + n.file : abs, '전체 경로 복사됨')],
+    ['-'],
+    depth ? ['삭제', async () => { if (await deleteEntry(n.key, n.dir)) { const t = tabOf('@wiki/' + n.key); if (t) closeTab(t.path); loadWiki(); } }]
+      : ['위키에서 빼기 (파일은 그대로)', async () => { for (const s of scopes) if (/위키|wiki/i.test(s.name)) s.dirs = s.dirs.filter((d) => d !== abs); await saveScopes(); }],
+  ]);
+}
+async function addWikiFolder() {
+  const sel = treeRows.get(state.selected)?.dataset.dir ? state.selected : 'wiki';   // 트리에서 폴더를 골라 두었으면 그 폴더
+  const rel = (await uiPrompt('위키로 지정할 폴더 (작업 폴더 기준)\n없으면 새로 만듭니다', sel, { ok: '지정' }))?.trim().replace(/^\/+|\/+$/g, '');
+  if (!rel) return;
+  try {
+    const st = (await api('POST', 'stats', {}, { paths: [rel] }))[rel];
+    if (st && !st.dir) return toast('폴더가 아닙니다');
+    if (!st) { await api('POST', 'create', { path: rel }, { dir: true }); childrenCache.clear(); renderTree(); }
+    let sc = scopes.find((x) => /위키|wiki/i.test(x.name)); if (!sc) scopes.push((sc = { name: '위키', dirs: [] }));
+    const abs = state.root + '/' + rel; if (!sc.dirs.includes(abs)) sc.dirs.push(abs);
+    wikiOpen().add(rel); saveWikiOpen(); await saveScopes();
+  } catch (e) { toast('지정하지 못했습니다: ' + e.message); }
+}
+$('#btn-wiki-refresh').onclick = loadWiki;
+$('#btn-wiki-new').onclick = () => {
+  if (!wiki.roots.length) return addWikiFolder();
+  const n = wikiNodeOf(cur()), p = n && wiki.parent.get(n.key);
+  wikiNewPage((p || n || wiki.roots[0]).key);
+};
+
 // ───────── 아이콘 바: 파일 / 메모 ─────────
 function setView(v, forceShow) {
   state.view = v; store.set('view', v);
@@ -4708,6 +4850,9 @@ function setView(v, forceShow) {
   $('#sidebar').classList.toggle('git', v === 'git');
   $('#sidebar').classList.toggle('run', v === 'run');
   $('#sidebar').classList.toggle('db', v === 'db');
+  $('#sidebar').classList.toggle('wiki', v === 'wiki');
+  $('#wiki-view').hidden = v !== 'wiki';
+  if (v === 'wiki') { drawWiki(); loadWiki(); }
   $('#db-view').hidden = v !== 'db';
   $('#run-view').hidden = v !== 'run';
   $('#memo-view').hidden = v !== 'memo';
@@ -6735,11 +6880,11 @@ function galPathClick(t, abs) {
 function revealDirInTree(abs) {
   const rel = abs === state.root ? '' : abs.slice(state.root.length + 1);
   if (rel) return revealInTree(rel, true);
-  if (document.body.classList.contains('no-side') || ['memo', 'git', 'run', 'db'].includes(state.view)) setView('files', true);
+  if (document.body.classList.contains('no-side') || ['memo', 'git', 'run', 'db', 'wiki'].includes(state.view)) setView('files', true);
   state.selected = ''; renderTree().then(() => { $('#tree').scrollTop = 0; });
 }
 async function revealInTree(rel, isDir) { // 해당 항목까지 폴더를 펼치고 선택한 뒤 화면 가운데로 스크롤
-  if (document.body.classList.contains('no-side') || ['memo', 'git', 'run', 'db'].includes(state.view)) setView('files', true);
+  if (document.body.classList.contains('no-side') || ['memo', 'git', 'run', 'db', 'wiki'].includes(state.view)) setView('files', true);
   const parts = rel ? rel.split('/') : []; let acc = '';
   for (let i = 0; i < parts.length - (isDir ? 0 : 1); i++) { acc = acc ? acc + '/' + parts[i] : parts[i]; state.expanded.add(acc); }
   state.selected = rel; persistTabs(); await renderTree();
@@ -6750,6 +6895,7 @@ function drawPath(t) {
   const box = $('#st-path'); box.replaceChildren(); if (!t) return;
   const inner = el('span', { className: 'pth' }); box.append(inner);
   if (t.kind === 'sql') { inner.textContent = t.connName; inner.title = 'SQL 콘솔'; return; }
+  if (t.kind === 'wikidir') { inner.textContent = t.key || state.root; return; }
   if (isDrop(t.path)) { const d = dropped.get(t.path); inner.textContent = /^https?:/.test(d?.url || '') ? d.url : t.path.split('/').pop() + '  — 끌어놓은 이미지'; inner.title = '경로를 알 수 없는 이미지 (탭을 닫으면 사라짐)'; return; }
   if (t.kind === 'gallery') {
     const segs = [{ label: '/', abs: '/' }]; let acc = '';
@@ -6783,7 +6929,7 @@ function drawPath(t) {
     const seg = el('span', { className: 'seg', textContent: s.label, title: inside ? (last ? '트리에서 파일 위치 보기' : '트리에서 이 폴더 보기') : isRoot ? '프로젝트 루트 (트리 맨 위로)' : '이 폴더를 워크스페이스로 열기' });
     seg.onclick = () => {
       if (inside) revealInTree(s.abs.slice(state.root.length + 1), !last);   // 프로젝트 안: 트리에서 펼치고 선택
-      else if (isRoot) { if (document.body.classList.contains('no-side') || ['memo', 'git', 'run', 'db'].includes(state.view)) setView('files', true); state.selected = ''; renderTree().then(() => { $('#tree').scrollTop = 0; }); }
+      else if (isRoot) { if (document.body.classList.contains('no-side') || ['memo', 'git', 'run', 'db', 'wiki'].includes(state.view)) setView('files', true); state.selected = ''; renderTree().then(() => { $('#tree').scrollTop = 0; }); }
       else go(s.abs);   // 프로젝트 루트보다 위: 그 폴더를 워크스페이스로 연다
     };
     inner.append(seg); if (i < view.length - 1) inner.append(el('span', { className: 'sep', textContent: '/' }));
@@ -7222,7 +7368,7 @@ document.addEventListener('wheel', (e) => {
   api('PUT', 'last', {}, { root: info.root }).catch(() => {}); state.home = info.home;
   history.replaceState(null, '', '/?root=' + encodeURIComponent(info.root));
   $('#root-name').textContent = info.name; $('#root-name').title = info.root + '  (클릭 / ⌘⇧O: 폴더 열기)';
-  addRecent(info.root); await loadFavs(); await loadSettings(); loadRecent(); refreshGit(); if (state.filter) await fetchFilterDirs(); drawFilterBtn(); watchIndex();
+  addRecent(info.root); await loadFavs(); await loadSettings(); loadRecent(); loadWiki(); refreshGit(); if (state.filter) await fetchFilterDirs(); drawFilterBtn(); watchIndex();
   state.expanded = new Set(store.get(wsKey('expanded'), []));
   for (const s of store.get(wsKey('tabs'), [])) {
     if (isEnc(s.path)) continue;   // 암호화 문서는 다시 열 때 암호를 묻는다
