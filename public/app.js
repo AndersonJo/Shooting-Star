@@ -1215,6 +1215,34 @@ function renderMarkdown(t, htmlOverride) { // htmlOverride: 이미 변환/정화
   if (atts.length) fillAttSizes(atts);
   return doc;
 }
+// 본문(인라인 코드 포함)에 그냥 적힌 '/a/b/c.md', 'a/b/c.json' 같은 경로를 링크로: 누르면 새 탭으로 연다 (코드 블록·이미 링크인 곳은 제외)
+const MD_PATH_RE = /(?<![\w.\/~@:-])(\/?(?:[^\s\/`'"<>()\[\]|*]+\/)+[^\s\/`'"<>()\[\]|*]+\.(?:md|markdown|txt|json|jsonl|yaml|yml|toml|csv|tsv|sql|log))(?![\w\/])/g;
+function mdPathLinks(doc, t, base) {
+  if (!/\/[^\s\/]*\.(md|markdown|txt|json|jsonl|yaml|yml|toml|csv|tsv|sql|log)/.test(doc.textContent)) return;
+  const nodes = [], w = document.createTreeWalker(doc, NodeFilter.SHOW_TEXT);
+  for (let n; (n = w.nextNode());) if (!n.parentElement.closest('a, pre') && /\.(md|markdown|txt|json|jsonl|yaml|yml|toml|csv|tsv|sql|log)/.test(n.nodeValue)) nodes.push(n);
+  for (const n of nodes) {
+    const s = n.nodeValue, frag = document.createDocumentFragment(); let last = 0, hit = false;
+    for (const m of s.matchAll(MD_PATH_RE)) {
+      hit = true; frag.append(s.slice(last, m.index));
+      const a = el('a', { textContent: m[1], href: '#' }); a.onclick = (e) => { e.preventDefault(); openPathText(m[1], t, base); };
+      frag.append(a); last = m.index + m[0].length;
+    }
+    if (hit) { frag.append(s.slice(last)); n.replaceWith(frag); }
+  }
+}
+// 적힌 경로가 어느 파일인지 후보를 차례로 확인해 처음 있는 것을 연다: 절대경로면 워크스페이스 안 → 워크스페이스 밖(@ext) → 워크스페이스 루트 기준, 아니면 문서 기준 → 루트 기준
+async function openPathText(p, t, base) {
+  const memo = isMemo(t.path) ? '@memo/' : '', root = state.root;
+  const c = p.startsWith('/')
+    ? [root && p.startsWith(root + '/') ? p.slice(root.length + 1) : null, '@ext' + p, p.slice(1)]
+    : [memo + resolveRel(base, p), p];
+  for (const key of [...new Set(c.filter(Boolean))]) {
+    try { await api('GET', 'file', { path: key }); } catch { continue; }
+    return openFile(key);
+  }
+  toast('파일을 찾을 수 없음: ' + p);
+}
 // 변환된 마크다운 DOM 후처리: 이미지 주소, 링크(앱에서 열기·첨부 카드), 코드 색칠·복사 버튼, 제목 id. atts 에 첨부 카드를 모은다
 function mdPost(doc, t, atts) {
   const base = dirOf(t.path);
@@ -1239,6 +1267,7 @@ function mdPost(doc, t, atts) {
       else a.onclick = (e) => { e.preventDefault(); openFile(key); };
     }
   });
+  mdPathLinks(doc, t, base);
   doc.querySelectorAll('pre > code').forEach((code) => {   // 언어 표시가 없으면 내용으로 추측
     const name = code.className.match(/language-([\w+#-]+)/)?.[1], body = code.textContent;
     const lang = langByName(name) || (!name && body.length < 100000 ? guessLang(body) : null);
