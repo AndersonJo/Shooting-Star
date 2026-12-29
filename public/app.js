@@ -748,7 +748,7 @@ function renderTabs() {
   box.replaceChildren(...state.tabs.map((t) => {
     const x = el('span', { className: 'x', title: '닫기 (⌘W)' });
     x.onclick = (e) => { e.stopPropagation(); closeTab(t.path); };
-    const tab = el('div', { className: 'tab' + (t.path === state.active ? ' active' : '') + (dirty(t) ? ' dirty' : '') + (t.conflict ? ' conflict' : '') + (t.missing ? ' missing' : '') + (t.preview ? ' preview' : ''), title: (t.kind === 'gallery' ? `이미지: ${t.dir}` + (t.preview ? '\n트리에서 연 미리보기 탭 — 트리에서 다른 폴더를 누르면 이 탭에서 바뀝니다' : '') : t.kind === 'diff' ? `${t.repoName}: ${t.file} — 변경 내용` : t.kind === 'history' ? histTitle(t) : t.kind === 'run' ? `Run: ${t.name}` : t.kind === 'sql' ? `SQL: ${t.connName}` : t.kind === 'sqlview' ? `저장된 쿼리: ${t.q.path} (보기)` : t.kind === 'wikidir' ? t.key || state.root : t.path) + (t.conflict ? '  — 외부에서도 수정됨' : '') + (t.missing ? '  — 삭제/이동됨' : '') },
+    const tab = el('div', { className: 'tab' + (t.path === state.active ? ' active' : '') + (dirty(t) ? ' dirty' : '') + (t.conflict ? ' conflict' : '') + (t.missing ? ' missing' : '') + (t.preview ? ' preview' : ''), title: (t.kind === 'gallery' ? `이미지: ${t.dir}` + (t.preview ? '\n트리에서 연 미리보기 탭 — 트리에서 다른 폴더를 누르면 이 탭에서 바뀝니다' : '') : t.kind === 'diff' ? `${t.repoName}: ${t.file} — 변경 내용` : t.kind === 'history' ? histTitle(t) : t.kind === 'run' ? `Run: ${t.name}` : t.kind === 'sql' ? `SQL: ${t.connName}` : t.kind === 'sqlview' ? `저장된 쿼리: ${t.q.path}` : t.kind === 'wikidir' ? t.key || state.root : t.path) + (t.conflict ? '  — 외부에서도 수정됨' : '') + (t.missing ? '  — 삭제/이동됨' : '') },
       el('span', { textContent: t.kind === 'gallery' ? '🖼 ' + (t.dir.split('/').pop() || '/') : isMemo(t.path) ? (memoTitle(t.content) || '새 메모') : t.kind === 'diff' ? t.file.split('/').pop() + ' (diff)' : t.kind === 'history' ? histLabel(t) : t.kind === 'run' ? '▶ ' + t.name : t.kind === 'sql' ? '🗄 ' + t.connName + (t.n > 1 ? ' #' + t.n : '') : t.kind === 'sqlview' ? '★ ' + t.q.name : wikiTitle(t) || t.path.split('/').pop() }), x);
     tab.onclick = () => { flushAll(); state.active = t.path; state.selected = t.kind === 'gallery' ? '' : t.path; persistTabs(); renderAll(); };
     tab.onauxclick = (e) => e.button === 1 && closeTab(t.path);
@@ -771,7 +771,7 @@ function renderTabs() {
   }));
   box.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   navSync();   // 뒤로/앞으로 기록
-  document.title = (cur() ? (cur().kind === 'history' ? histLabel(cur()) : cur().kind === 'diff' ? cur().file.split('/').pop() + ' (diff)' : wikiTitle(cur()) || cur().path.split('/').pop()) + (dirty(cur()) ? ' ●' : '') + ' — ' : '') + 'shooting-star';
+  document.title = (cur() ? (cur().kind === 'history' ? histLabel(cur()) : cur().kind === 'diff' ? cur().file.split('/').pop() + ' (diff)' : cur().kind === 'sqlview' ? cur().q.name : cur().kind === 'sql' ? cur().connName : wikiTitle(cur()) || cur().path.split('/').pop()) + (dirty(cur()) ? ' ●' : '') + ' — ' : '') + 'shooting-star';
 }
 
 function btn(label, title, onclick, cls = '') {
@@ -2165,7 +2165,7 @@ document.addEventListener('keydown', (e) => {
   const ta = taOf(e.target); if (!ta || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.isComposing || e.code !== 'Slash') return;
   if (!ta.classList.contains('editor') && !ta.classList.contains('sb-ta')) return;
   const t = cur(); if (!t) return;
-  const c = t.kind === 'sql' ? ['--'] : ta.classList.contains('sb-ta') ? CMT.md : cmtOf(t.scriptPath || t.path);
+  const c = t.kind === 'sql' || t.kind === 'sqlview' ? ['--'] : ta.classList.contains('sb-ta') ? CMT.md : cmtOf(t.scriptPath || t.path);
   if (!c) return;
   e.preventDefault(); e.stopImmediatePropagation(); toggleComment(ta, c);
 }, true);
@@ -4491,7 +4491,7 @@ const savedConn = (q) => dbUi.conns.find((x) => x.name.toLowerCase() === String(
 const sqSafe = (s) => String(s).replace(/\s*\n\s*/g, ' ').trim().replace(/[/\\:*?"<>|#\x00-\x1f]/g, '').replace(/\s+/g, '-').replace(/^\.+/, '').slice(0, 80);   // 서버의 safe() 와 같게
 const sqDir = (p) => p.slice(0, p.lastIndexOf('/'));
 const sqHome = (p) => String(p).replace(/^\/Users\/[^/]+/, '~');
-// 저장된 쿼리는 읽기 전용으로 본다 (실행은 콘솔에서). 보기 탭은 하나를 돌려 쓴다
+// 저장된 쿼리를 누르면 실행 없는 편집 탭으로 연다. 탭 하나를 돌려 쓴다
 let lastSql = '';   // 마지막으로 본 SQL 콘솔: '넣기' 의 대상
 const consoleOf = () => tabOf(lastSql) || [...state.tabs].reverse().find((t) => t.kind === 'sql');
 function openSaved(q) {
@@ -4508,20 +4508,45 @@ function newConsoleWith(q) {
   openSql(c, q.sql, false); const t = tabOf(state.active); if (t?.kind === 'sql') { t.saved = q.path; consPut(t); t.paintSaved?.(); }
   drawSaved();
 }
+// 여기서는 고치고 저장만 (실행은 콘솔에서). 저장 전 고친 내용은 쿼리별로 남겨 둔다
+const sqDraft = (path, v) => { const m = store.get('sqDrafts', {}); if (v === undefined) return m[path]; if (v === null) delete m[path]; else m[path] = v; store.set('sqDrafts', m); };
 function savedView(t) {
   const q = dbq.all.find((x) => x.path === t.q.path) || t.q; t.q = q;
+  const ta = el('textarea', { className: 'editor hlon', value: sqDraft(q.path) ?? q.sql, spellcheck: false });
+  const pre = el('pre', { className: 'hl', ariaHidden: 'true' });
+  const now = () => ({ ...q, sql: ta.value });   // 넣기·복사는 화면에 보이는 그대로
   const btn = (text, fn, title = '') => el('button', { textContent: text, title, onclick: fn });
+  const save = btn('저장', () => write(), '⌘/Ctrl+S'), undo = btn('되돌리기', () => { sqDraft(q.path, null); ta.value = q.sql; paint(); }, '저장된 내용으로');
+  const paint = () => {
+    pre.innerHTML = highlight('sql', ta.value) + '\n'; pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft;
+    save.disabled = undo.disabled = ta.value === q.sql; save.classList.toggle('go', !save.disabled);
+  };
+  const write = async () => {
+    let sql = ta.value; if (sql === q.sql) return;
+    if (!sql.trim()) return toast('SQL 이 비어 있습니다');
+    const head = /^\s*--[ \t]*(.+?)[ \t]*\n/.exec(sql); if (head && head[1] === q.name) sql = sql.slice(head[0].length);
+    try {
+      const saved = await api('PUT', 'db/saved', {}, { name: q.name, conn: q.conn, desc: q.desc, tags: q.tags, sql, from: q.path, folder: sqDir(q.path) });
+      sqDraft(q.path, null); retargetSaved(q.path, saved.path); t.q = saved; await loadSaved(); renderAll(); toast('저장됨: ' + saved.path);
+    } catch (e) { toast(e.message); }
+  };
+  ta.oninput = () => { sqDraft(q.path, ta.value === q.sql ? null : ta.value); paint(); };
+  ta.onscroll = () => { pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; };
   const last = consoleOf(), rest = state.tabs.filter((x) => x.kind === 'sql' && x !== last);
   const label = (x) => x.connName + (x.n > 1 ? ' #' + x.n : '');
-  const bar = el('div', { className: 'sv-bar' },
-    ...(last ? [Object.assign(btn(`↧ ${label(last)} 에 넣기`, () => insertSaved(q, last), '콘솔의 커서 자리에 넣는다 (Enter)'), { className: 'go' }), ...rest.map((x) => btn(`↧ ${label(x)}`, () => insertSaved(q, x)))] : []),
-    btn('새 콘솔로 열기', () => newConsoleWith(q)),
-    btn('SQL 복사', () => copy(q.sql, 'SQL 복사됨')));
-  const code = el('code'); if (q.sql.length < 300000) code.innerHTML = highlight('sql', q.sql); else code.textContent = q.sql;
+  ta.onkeydown = (e) => {
+    if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+    if (e.key.toLowerCase() === 's') { e.preventDefault(); e.stopPropagation(); write(); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (last) insertSaved(now(), last); else newConsoleWith(now()); }
+  };
+  const bar = el('div', { className: 'sv-bar' }, save, undo, el('span', { className: 'sv-gap' }),
+    ...(last ? [btn(`↧ ${label(last)} 에 넣기`, () => insertSaved(now(), last), '콘솔의 커서 자리에 넣는다 (⌘/Ctrl+Enter)'), ...rest.map((x) => btn(`↧ ${label(x)}`, () => insertSaved(now(), x)))] : []),
+    btn('새 콘솔로 열기', () => newConsoleWith(now())),
+    btn('SQL 복사', () => copy(ta.value, 'SQL 복사됨')),
+    btn('이름·설명·태그…', () => savedDialog({ ...now(), from: q.path }, (n) => { sqDraft(q.path, null); retargetSaved(q.path, n.path); t.q = n; renderAll(); })));
   const info = [q.conn, q.desc, q.tags.length && '#' + q.tags.join(' #'), q.tables.length && '테이블: ' + q.tables.join(', ')].filter(Boolean).join(' · ');
-  const box = el('div', { className: 'sv', tabIndex: 0 }, bar, el('div', { className: 'sv-info', textContent: info }), el('pre', {}, code));
-  box.onkeydown = (e) => { if (e.key === 'Enter' && e.target === box && last) { e.preventDefault(); insertSaved(q, last); } };
-  return box;
+  plainInput(ta); paint();
+  return el('div', { className: 'sv' }, el('div', { className: 'sv-top' }, bar, el('div', { className: 'sv-info', textContent: info })), el('div', { className: 'ed' }, pre, ta));
 }
 function retargetSaved(from, to) {   // 옮기거나 이름을 바꾼 뒤: 열린 콘솔이 가리키는 파일도 따라간다
   for (const t of state.tabs) if (t.saved && (t.saved === from || t.saved.startsWith(from + '/'))) { t.saved = to + t.saved.slice(from.length); consPut(t); }
@@ -4533,7 +4558,7 @@ const fmtAgo = (t) => { const s = (Date.now() - t) / 1000; return s < 60 ? '방�
 function savedTip(q) {
   const st = q.stats;
   return [q.name + `  [${q.conn}]`, q.desc, q.tags.length && '#' + q.tags.join(' #'), '', q.tables.length && '테이블: ' + q.tables.join(', '), q.uses.length && '쓰는 컬럼: ' + q.uses.join(', '), q.columns.length && '결과 컬럼: ' + q.columns.join(', '), q.warn && '⚠ ' + q.warn,
-    st?.runs ? `실행 ${st.runs}회 · 마지막 ${fmtAgo(st.last)}${st.ok === false ? ' 실패: ' + (st.err || '') : st.rows != null ? ` · ${st.rows}${st.more ? '+' : ''}행` : ''} · ${st.ms}ms` : '아직 실행 안 함', q.path, '', '클릭: 보기 · 더블클릭: 콘솔에 넣기 · 우클릭: 메뉴'].filter((x) => x !== 0 && x !== undefined && x !== null && x !== false).join('\n');
+    st?.runs ? `실행 ${st.runs}회 · 마지막 ${fmtAgo(st.last)}${st.ok === false ? ' 실패: ' + (st.err || '') : st.rows != null ? ` · ${st.rows}${st.more ? '+' : ''}행` : ''} · ${st.ms}ms` : '아직 실행 안 함', q.path, '', '클릭: 열기(편집) · 더블클릭: 콘솔에 넣기 · 우클릭: 메뉴'].filter((x) => x !== 0 && x !== undefined && x !== null && x !== false).join('\n');
 }
 const sqFoldersOf = (top) => [top, ...dbq.folders.filter((f) => f.startsWith(top + '/'))];
 function savedRow(q, depth, word) {
