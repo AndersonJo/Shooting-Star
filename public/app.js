@@ -2471,17 +2471,18 @@ async function navStep(d) { // d: -1 뒤로, +1 앞으로
   } finally { navBusy = false; }
 }
 // 트랙패드: 두 손가락을 오른쪽으로 쓸면 뒤로, 왼쪽으로 쓸면 앞으로 (Safari/Chrome 과 같은 방향).
-// 휠 이벤트의 가로 이동을 모아 일정 거리를 넘으면 한 번만 넘긴다. 가로로 스크롤할 수 있는 곳(넓은 표·코드)에서 시작한 제스처와
+// 휠 이벤트의 가로 이동을 모아 일정 거리를 넘으면 한 번만 넘긴다. 가로로 스크롤되는 곳에서 시작한 제스처와
 // 이미 처리된 휠(이미지 뷰어의 좌우 스와이프 = 이전/다음 이미지, 핀치 확대)은 건드리지 않는다.
 const SWIPE_DIST = 150;
 const swipe = { dx: 0, dy: 0, t: 0, lock: null, done: false, hideT: 0 };
 const swipeHint = el('div', { id: 'swipe-hint', hidden: true });
 document.body.append(swipeHint);
-function canScrollX(node, dir) {
+// 가로로 넘치는 곳(SQL 결과·넓은 표·코드·CSV)에서 시작한 제스처는 끝에 닿아 있어도 넘기지 않는다 — 표를 밀다가 뒤로 가 버렸다. SQL 콘솔은 통째로 제외
+function inScrollX(node) {
+  if (node?.closest?.('.sq')) return true;
   for (let n = node; n && n.nodeType === 1 && n !== document.body; n = n.parentElement) {
     if (n.scrollWidth <= n.clientWidth + 1) continue;
-    const ox = getComputedStyle(n).overflowX; if (ox !== 'auto' && ox !== 'scroll' && n.tagName !== 'TEXTAREA') continue;
-    if (dir > 0 ? n.scrollLeft + n.clientWidth < n.scrollWidth - 1 : n.scrollLeft > 0) return true;
+    const ox = getComputedStyle(n).overflowX; if (ox === 'auto' || ox === 'scroll' || n.tagName === 'TEXTAREA') return true;
   }
   return false;
 }
@@ -2501,7 +2502,7 @@ window.addEventListener('wheel', (e) => {
   swipe.dx += e.deltaX; swipe.dy += e.deltaY;
   if (!swipe.lock) {
     if (Math.abs(swipe.dx) + Math.abs(swipe.dy) < 10) return;
-    swipe.lock = Math.abs(swipe.dx) > Math.abs(swipe.dy) * 2 && !canScrollX(e.target, Math.sign(swipe.dx)) ? 'x' : 'no';
+    swipe.lock = Math.abs(swipe.dx) > Math.abs(swipe.dy) * 2 && !inScrollX(e.target) ? 'x' : 'no';
     if (swipe.lock === 'no') return;
   }
   const d = swipe.dx < 0 ? -1 : 1;
