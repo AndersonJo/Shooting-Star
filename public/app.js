@@ -338,7 +338,7 @@ $('#btn-collapse').onclick = () => { state.expanded.clear(); persistTabs(); rend
 
 // ───────── 트리 이름 검색 (speed search) ─────────
 // 트리에서 글자를 치면, 선택한 위치(폴더면 그 폴더, 파일이면 그 파일이 있는 폴더) 안의 하위 전체에서 이름이 일치하는 곳을
-// 트리 위에 하이라이트한다 (그 안에 없으면 상위 폴더로 넓혀 찾는다). ↓/↑(Ctrl+N/P) 로 다음/이전 일치로 이동(접힌 폴더는 자동으로 펼침), Enter 열기, Esc 취소.
+// 트리 위에 하이라이트한다 (그 안에 없으면 상위 폴더로 넓혀 찾는다). Enter/Shift+Enter · ↓/↑(Ctrl+N/P) 로 다음/이전 일치로 이동(접힌 폴더는 자동으로 펼침), ⌘/Ctrl+Enter 열기, Esc 닫기(고른 위치 유지).
 const ts = { on: false, scope: '', anchor: '', files: [], hits: [], map: new Map(), idx: -1 };
 const dirOfSel = () => { const s = state.selected || ''; if (!s || isMemo(s) || isExt(s) || isGal(s)) return ''; const row = [...document.querySelectorAll('#tree .row')].find((r) => r.dataset.path === s); return row?.dataset.dir ? s : dirOf(s); };
 const treeCmp = (a, b) => {   // 트리에 보이는 순서 (같은 폴더 안에서는 폴더가 먼저)
@@ -433,8 +433,9 @@ $('#ts-input').onkeydown = (e) => {
   if (e.key === 'Escape') { e.preventDefault(); endTreeSearch(true); }
   else if (e.key === 'ArrowDown' || (e.ctrlKey && k === 'n')) { e.preventDefault(); e.stopPropagation(); tsGo(ts.idx + 1); }   // stopPropagation: Ctrl+P 가 전역 단축키(팔레트 열기)로 넘어가지 않게
   else if (e.key === 'ArrowUp' || (e.ctrlKey && k === 'p')) { e.preventDefault(); e.stopPropagation(); tsGo(ts.idx - 1); }
+  else if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey) { e.preventDefault(); e.stopPropagation(); tsGo(ts.idx + (e.shiftKey ? -1 : 1)); }
   else if (e.key === 'Enter') {
-    e.preventDefault(); const h = ts.hits[ts.idx]; endTreeSearch(true);
+    e.preventDefault(); e.stopPropagation(); const h = ts.hits[ts.idx]; endTreeSearch(true);
     if (h) { state.selected = h.p; if (h.dir) { state.expanded.add(h.p); persistTabs(); renderTree(); } else openFile(h.p); }
   } else if (e.key === 'Backspace' && !e.target.value) { e.preventDefault(); endTreeSearch(true); }
 };
@@ -1532,6 +1533,7 @@ $('#tree').addEventListener('contextmenu', (ev) => {
     ...(row ? [[favs.includes(favKey(p, isDir)) ? '즐겨찾기에서 제거' : '★ 즐겨찾기에 추가', () => toggleFavDir(favKey(p, isDir))]] : []),
     ...(row ? [['★ collection 에 넣기', null, '', favColMenu(favKey(p, isDir), favColOf(favKey(p, isDir)))]] : []),
     ...(row && isDir ? [['🔎 검색 범위에 추가', null, '', scopeMenu(p)]] : []),
+    ...(row && !isMemo(p) && !isExt(p) ? projTreeMenu(p) : []),
     [isDir ? `${FM}에서 열기` : `${FM}에서 보기`, () => revealPath(p, 'reveal')],
     ...(isDir ? [['🖼 이미지 갤러리로 보기', () => openGallery(p ? state.root + '/' + p : state.root)]] : []),
   ];
@@ -1672,6 +1674,8 @@ const scopeIcon = (name) => (/위키|wiki/i.test(name) ? '📚' : /프로젝트|
 const relsIn = (rels) => { const pre = rels.map((r) => r + '/'); return (f) => pre.some((p) => f.startsWith(p)); };
 // 범위 상태 하나: '' 전체 · '@dir' 트리에서 선택한 폴더 · 그 밖에는 범위 이름. → { rels: [...] | null(전체), label }
 function scopeSel(key, dir) {
+  if (key === '@mine' && projRels().length) return { key, rels: projRels(), label: '내 프로젝트' };
+  if (key?.startsWith('@proj:') && key.length > 6) return { key, rels: [key.slice(6)], label: key.split('/').pop().replace('@proj:', '') };
   if (key === '@dir' && dir) return { key, rels: [dir], label: dir };
   const sc = key && key !== '@dir' && liveScopes().find((x) => x.name === key);
   return sc ? { key, rels: sc.rels, label: sc.name } : { key: '', rels: null, label: '' };
@@ -1680,10 +1684,14 @@ function scopeSel(key, dir) {
 function drawScopeBtns(box, cur, dir, pick) {
   const b = (key, text, title, disabled) => { const x = el('button', { textContent: text, title, className: cur === key ? 'on' : '', disabled: !!disabled }); x.onclick = () => pick(key); return x; };
   box.replaceChildren(b('', '전체', '작업 폴더 전체 (검색 범위 폴더의 결과가 먼저)'), b('@dir', '📁 ' + (dir ? dir.split('/').pop() : '선택한 폴더'), dir || '트리에서 폴더를 선택하세요', !dir),
+    ...(cur.startsWith('@proj:') && cur.length > 6 ? [b(cur, '📦 ' + cur.slice(6).split('/').pop(), cur.slice(6))] : []),
+    ...(projRels().length ? [b('@mine', '📦 내 프로젝트', projRels().join('\n'))] : []),
     ...liveScopes().map((x) => b(x.name, scopeIcon(x.name) + ' ' + x.name, x.rels.join('\n') + '\n(트리 우클릭 → 검색 범위에 추가 · 설정에서 관리)')));
 }
-const scopeKeys = (dir) => ['', ...(dir ? ['@dir'] : []), ...liveScopes().map((x) => x.name)];
+const scopeKeys = (dir) => ['', ...(dir ? ['@dir'] : []), ...(projRels().length ? ['@mine'] : []), ...liveScopes().map((x) => x.name)];
 const nextScope = (cur, dir, back) => { const k = scopeKeys(dir), i = k.indexOf(cur); return k[(i + (back ? -1 : 1) + k.length) % k.length]; };
+// 위키 탭에서 Shift×2 / Ctrl+Shift+F 를 열면 위키 범위로 시작 (고른 범위로 기억하지는 않는다. Tab 으로 바꿀 수 있음)
+const wikiTabScope = () => (state.view === 'wiki' && liveScopes().find((x) => /위키|wiki/i.test(x.name))?.name) || '';
 // 트리 우클릭 메뉴: 이 폴더를 검색 범위에 추가 / 빼기
 function scopeMenu(rel) {
   const abs = rel ? state.root + '/' + rel : state.root;
@@ -1706,7 +1714,7 @@ const pal = { files: null, fset: new Set(), dset: new Set(), trees: [], at: null
 function openPalette() {
   closePicker(); if ($('#find') && !$('#find').hidden) closeFind();   // 떠 있는 패널은 하나만 (겹치면 뒤의 것이 키를 받는다)
   $('#palette').hidden = false; const inp = $('#pal-input'); inp.value = ''; inp.focus();
-  pal.dir = dirOfSel(); setPalHeads(pal.withHeads, true); setPalScope(store.get('palScope', store.get('palInDir', false) ? '@dir' : ''));
+  pal.dir = dirOfSel(); setPalHeads(pal.withHeads, true); setPalScope(wikiTabScope() || store.get('palScope', store.get('palInDir', false) ? '@dir' : ''));
   loadPalFiles();
 }
 // 받아 둔 파일 목록으로 바로 보여 주고, 서버 인덱스가 바뀌었을 때만 뒤에서 다시 받는다 (감시 불가면 항상: /api/files 가 재스캔을 일으킴)
@@ -2195,7 +2203,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'w' && cur()) { e.preventDefault(); closeTab(state.active); }
   else if (e.code === 'KeyN' && e.altKey) { e.preventDefault(); newMemo(); }
   else if (k === ',') { e.preventDefault(); $('#settings') && !$('#settings').hidden ? ($('#settings').hidden = true) : openSettings(); }
-  else if (k === 'f' && e.shiftKey) { e.preventDefault(); openFind(); }
+  else if (e.code === 'KeyF' && e.shiftKey && !e.altKey) { e.preventDefault(); openFind(); }   // code: 한글 입력 상태에서도
   else if (k === 'f' && !e.shiftKey && !e.altKey) { e.preventDefault(); openFileFind(); }
   else if (((k === 'r' && !e.altKey) || (e.code === 'KeyF' && e.altKey && IS_MAC) || (k === 'h' && !IS_MAC && !e.altKey)) && !e.shiftKey && canReplace()) { // 바꾸기: ⌘R / Ctrl+R (PyCharm), ⌥⌘F · Ctrl+H (VS Code). 편집할 수 없는 화면에선 ⌘R 은 새로고침 그대로
     e.preventDefault(); fb.rAt = Date.now(); openFileReplace();
@@ -2805,7 +2813,7 @@ const pickFindScope = (key) => { store.set('ffScope', key); setFindScope(key); }
 function openFind() {
   closePalette(); closePicker();
   buildFind();
-  ff.dir = dirOfSel(); setFindScope(store.get('ffScope', store.get('ffInDir', false) ? '@dir' : ''), false);
+  ff.dir = dirOfSel(); setFindScope(wikiTabScope() || store.get('ffScope', store.get('ffInDir', false) ? '@dir' : ''), false);
   const ta = edTa(); let sel = '';
   if (ta && ta.selectionEnd > ta.selectionStart) sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
   else sel = String(getSelection());
@@ -2964,7 +2972,8 @@ let gitTimer, gitSeq = 0;
 const gitWanted = () => state.view === 'git' || settings.gitMarks !== false;   // 트리 색 표시가 켜져 있으면 git 보기가 아니어도 상태를 읽는다
 // 파일 변경 이벤트로 부를 때는 서버 캐시(바뀐 repo 만 다시 읽음), 창으로 돌아올 때 등은 fresh (전부 다시)
 let gitFresh = false;
-const refreshGit = (fresh = false) => { if (!gitWanted()) return; gitFresh ||= fresh; clearTimeout(gitTimer); gitTimer = setTimeout(() => afterTyping(() => { const f = gitFresh; gitFresh = false; loadGit(f); }), 600); };
+const refreshGit = (fresh = false) => { if (state.view === 'projects') { refreshProjects(fresh); fresh = false; }   // 프로젝트 탭에서는 트리 표시용 전체 repo 는 바뀐 것만 읽는다
+  if (!gitWanted()) return; gitFresh ||= fresh; clearTimeout(gitTimer); gitTimer = setTimeout(() => afterTyping(() => { const f = gitFresh; gitFresh = false; loadGit(f); }), 600); };
 // 트리 표시용: 변경된 파일(경로 → M/A/U) 과 변경이 들어 있는 폴더
 let gitMarks = { files: new Map(), dirs: new Map(), sig: '' };
 function computeGitMarks() {
@@ -3005,31 +3014,33 @@ function drawGit() {
   box.scrollTop = keep;
   if (focusId) box.querySelector(`textarea[data-repo="${CSS.escape(focusId)}"]`)?.focus();
 }
-function gitRepoView(r) {
-  const n = r.files.length, key = r.abs, open = gitUi.expanded.has(key) && (n > 0 || r.ahead > 0 || r.behind > 0 || r.error);   // 처음에는 모두 접힌 상태
+function gitRepoView(r, proj = false) {   // proj: 프로젝트 탭의 카드 (변경이 없어도 펼칠 수 있고 작업 버튼이 붙는다)
+  const n = r.files.length, key = r.abs, openable = proj || n > 0 || r.ahead > 0 || r.behind > 0 || r.error, open = gitUi.expanded.has(key) && openable;   // 처음에는 모두 접힌 상태
   const head = el('div', { className: 'gr-head', title: r.abs },
-    el('span', { className: 'gr-arrow', textContent: n > 0 || r.ahead > 0 || r.behind > 0 || r.error ? (open ? '▾' : '▸') : '' }),
-    el('span', { className: 'gr-name', textContent: r.rel === '' ? r.name + ' (작업 폴더)' : r.rel.startsWith('..') ? r.name : r.rel }),
+    el('span', { className: 'gr-arrow', textContent: openable ? (open ? '▾' : '▸') : '' }),
+    el('span', { className: 'gr-name', textContent: r.rel === '' ? r.name + ' (작업 폴더)' : proj || r.rel.startsWith('..') ? r.name : r.rel }),
     el('span', { className: 'gr-br', textContent: r.branch || '' }),
     el('span', { className: 'gr-sp' }),
     r.ahead || r.behind ? el('span', { className: 'gr-sync', title: `원격보다 ${r.ahead} 앞섬 / ${r.behind} 뒤처짐`, textContent: (r.ahead ? '↑' + r.ahead : '') + (r.behind ? ' ↓' + r.behind : '') }) : '',
     n ? el('span', { className: 'gr-badge', textContent: String(n) }) : '');
-  head.onclick = () => { if (gitUi.expanded.has(key)) gitUi.expanded.delete(key); else gitUi.expanded.add(key); drawGit(); };
+  head.onclick = () => { if (gitUi.expanded.has(key)) gitUi.expanded.delete(key); else gitUi.expanded.add(key); drawRepos(); };
+  if (proj) head.oncontextmenu = (e) => { e.preventDefault(); showMenu(e.clientX, e.clientY, projMenu(r)); };
   const wrap = el('div', { className: 'gr' + (n ? '' : ' clean') }, head);
   if (!open) return wrap;
   const body = el('div', { className: 'gr-body' }); wrap.append(body);
   const busy = gitUi.busy.has(key), off = gitUi.off.get(key) || new Set(); gitUi.off.set(key, off);
+  if (proj) body.append(projActions(r));
   if (r.error) body.append(el('div', { className: 'gr-err', textContent: r.error }));
   const liveOff = new Set([...off].filter((p) => r.files.some((f) => f.path === p))), picked = r.files.filter((f) => !liveOff.has(f.path));
   if (n) {
     body.append(el('div', { className: 'gr-sel' },
-      Object.assign(el('a', { textContent: '모두 선택' }), { onclick: () => { off.clear(); drawGit(); } }),
-      Object.assign(el('a', { textContent: '모두 해제' }), { onclick: () => { r.files.forEach((f) => off.add(f.path)); drawGit(); } }),
+      Object.assign(el('a', { textContent: '모두 선택' }), { onclick: () => { off.clear(); drawRepos(); } }),
+      Object.assign(el('a', { textContent: '모두 해제' }), { onclick: () => { r.files.forEach((f) => off.add(f.path)); drawRepos(); } }),
       el('span', { textContent: `${picked.length}/${n} 선택` })));
     for (const f of r.files) {
       const k = gitKind(f), cb = el('input', { type: 'checkbox', checked: !off.has(f.path) });
       cb.onclick = (e) => e.stopPropagation();
-      cb.onchange = () => { if (cb.checked) off.delete(f.path); else off.add(f.path); drawGit(); };
+      cb.onchange = () => { if (cb.checked) off.delete(f.path); else off.add(f.path); drawRepos(); };
       const row = el('div', { className: 'gf s-' + k, title: `${GIT_LABEL[k]} — ${f.path}${f.from ? ` (← ${f.from})` : ''}\n클릭: 변경 내용 보기` },
         cb, el('span', { className: 'gf-s', textContent: k }), el('span', { className: 'gf-n' }, el('bdi', { textContent: f.path })));
       row.onclick = () => showGitDiff(r, f);
@@ -3054,24 +3065,24 @@ function gitRepoView(r) {
   return wrap;
 }
 async function gitRun(r, what) {   // push | pull
-  const key = r.abs; gitUi.busy.add(key); gitUi.err.delete(key); drawGit(); setStatus(`${r.name}: ${what === 'push' ? '푸시' : '풀'} 중…`);
+  const key = r.abs; gitUi.busy.add(key); gitUi.err.delete(key); drawRepos(); setStatus(`${r.name}: ${what === 'push' ? '푸시' : '풀'} 중…`);
   try { await api('POST', 'git/' + what, {}, { repo: r.abs }); toast(`${r.name}: ${what === 'push' ? '푸시 완료' : '풀 완료'}`); setStatus(''); }
   catch (e) { gitUi.err.set(key, e.message); setStatus(`${r.name}: ${what} 실패`, 'err'); }
-  gitUi.busy.delete(key); await loadGit();
+  gitUi.busy.delete(key); await reloadRepos();
 }
 async function gitCommit(r, push) {
   const key = r.abs, off = gitUi.off.get(key) || new Set(), files = r.files.filter((f) => !off.has(f.path)).map((f) => f.path), message = (gitUi.msg.get(key) || '').trim();
   if (!files.length || !message) return;
   if (r.files.some((f) => gitKind(f) === 'U')) { if (!await uiConfirm('충돌 상태의 파일이 있습니다. 그래도 커밋할까요?')) return; }
   await flushAll();   // 편집 중인 내용이 먼저 디스크에 저장되도록
-  gitUi.busy.add(key); gitUi.err.delete(key); drawGit(); setStatus(`${r.name}: ${push ? '커밋 & 푸시' : '커밋'} 중…`);
+  gitUi.busy.add(key); gitUi.err.delete(key); drawRepos(); setStatus(`${r.name}: ${push ? '커밋 & 푸시' : '커밋'} 중…`);
   try {
     const res = await api('POST', 'git/commit', {}, { repo: r.abs, files, message, push });
     gitUi.msg.delete(key); gitUi.off.delete(key); setStatus('');
     if (push && !res.pushed) { gitUi.err.set(key, '커밋은 완료, 푸시 실패:\n' + res.pushErr); setStatus(`${r.name}: 푸시 실패`, 'err'); }
     else toast(push ? `${r.name}: 커밋 & 푸시 완료` : `${r.name}: 커밋 완료`);
   } catch (e) { gitUi.err.set(key, e.message); setStatus(`${r.name}: 커밋 실패`, 'err'); }
-  gitUi.busy.delete(key); await loadGit();
+  gitUi.busy.delete(key); await reloadRepos();
 }
 // 트리·편집기에서 고른 파일의 커밋 전 변경을 diff 탭으로 (git 상태를 아직 안 읽었으면 읽고 나서)
 async function openChange(p) {
@@ -3145,6 +3156,133 @@ function diffTable(d, mode) {   // parseDiff 결과 → 표 (통합 / 나란히)
   return tbl;
 }
 $('#btn-git-refresh').onclick = loadGit;
+
+// ───────── 프로젝트: 골라 담은 git repo 만 모아 보기 (커밋 · 검색 · 기록) ─────────
+// 작업 폴더의 모든 repo 를 읽는 Git 보기와 달리 담은 repo 만 읽어서 빠르다. 카드(파일 선택·커밋·푸시)는 Git 보기와 같은 것
+const proj = { list: [], loaded: false, sig: '', seq: 0, timer: 0, fresh: false, q: '' };
+function drawRepos() {   // 저장소 카드가 있는 두 보기 중 보이는 쪽만 그린다 (안 보이는 쪽은 비워 두고 열 때 다시 그림)
+  if (state.view === 'projects') { $('#git-list').replaceChildren(); drawProjects(); } else { $('#proj-list').replaceChildren(); drawGit(); }
+}
+async function reloadRepos() {
+  if (state.view !== 'projects') return loadGit();
+  await loadProjects(); refreshGit();   // 트리의 색 표시는 뒤에서 (기다리지 않는다)
+}
+const refreshProjects = (fresh = false) => { proj.fresh ||= fresh; clearTimeout(proj.timer); proj.timer = setTimeout(() => afterTyping(() => { const f = proj.fresh; proj.fresh = false; loadProjects(f); }), 600); };
+async function loadProjects(fresh = false) {
+  const seq = ++proj.seq; let r;
+  try { r = await api('GET', 'projects', fresh === true ? { fresh: 1 } : {}); } catch (e) { if (seq === proj.seq) $('#proj-list').replaceChildren(el('div', { className: 'git-empty', textContent: '프로젝트를 읽지 못했습니다: ' + e.message })); return; }
+  if (seq !== proj.seq) return;
+  if (performance.now() - lastInputAt < 1000) await new Promise((res) => afterTyping(res));
+  if (seq !== proj.seq) return;
+  const sig = JSON.stringify([r.repos, [...gitUi.busy], [...gitUi.err]]), same = sig === proj.sig; proj.sig = sig;
+  proj.list = r.repos; proj.loaded = true;
+  if (state.view === 'projects' && !(same && $('#proj-list').childElementCount)) drawProjects();
+}
+async function loadProjectPaths() {   // 검색 범위(⭐ 내 프로젝트)와 트리 우클릭에 쓸 경로만 먼저
+  try { const r = await api('GET', 'projects', { status: 0 }); if (!proj.loaded) proj.list = r.repos; } catch {}
+}
+function drawProjects() {
+  const box = $('#proj-list'), q = proj.q.trim().toLowerCase();
+  if (!proj.list.length) {
+    const b = el('button', { textContent: '＋ 프로젝트 고르기' }); b.onclick = pickProjects;
+    box.replaceChildren(el('div', { className: 'git-empty' }, '담은 프로젝트가 없습니다. 아래 버튼으로 고르거나, 파일 트리에서 우클릭 → 프로젝트에 추가.', el('div', { className: 'pj-empty' }, b)));
+    return;
+  }
+  const keep = box.scrollTop, focusId = document.activeElement?.dataset?.repo;
+  // 이름 · 브랜치 · 바뀐 파일 이름으로 거른다
+  const shown = proj.list.filter((r) => !q || [r.name, r.rel, r.branch || '', ...r.files.map((f) => f.path)].some((x) => x.toLowerCase().includes(q)));
+  box.replaceChildren(...(shown.length ? shown.map((r) => gitRepoView(r, true)) : [el('div', { className: 'git-empty', textContent: '일치하는 프로젝트가 없습니다.' })]));
+  box.scrollTop = keep;
+  if (focusId) box.querySelector(`textarea[data-repo="${CSS.escape(focusId)}"]`)?.focus();
+}
+// 프로젝트의 작업 폴더 기준 위치. 작업 폴더 자신이거나 그것을 품은 repo 면 '' (= 전체)
+const projRel = (r) => (r.rel.startsWith('..') ? '' : r.rel);
+const projRels = () => proj.list.map(projRel).filter(Boolean);
+function projSearch(key, what) {   // key: '@mine' (담은 것 전부) | '@proj:<경로>'. 고른 범위는 기억하지 않는다 (다음에 Shift×2 로 열면 평소 범위)
+  if (what === 'file') { openPalette(); setPalScope(key); } else { openFind(); setFindScope(key); }
+}
+function projMenu(r) {
+  const rel = projRel(r), inside = !r.rel.startsWith('..');
+  return [
+    ['파일 검색', () => projSearch('@proj:' + rel, 'file')],
+    ['내용 검색', () => projSearch('@proj:' + rel, 'find')],
+    ...(inside ? [['파일 트리에서 보기', () => revealInTree(r.rel, true)], ['Git 히스토리', () => openHistory({ path: r.rel, scope: 'repo' })],
+      ...(state.platform === 'darwin' ? [['터미널에서 열기', () => revealPath(r.rel, 'terminal')]] : [])] : []),
+    ['-'],
+    ['프로젝트에서 빼기', () => removeProject(r), 'danger'],
+  ].map((x) => (x[0] === '-' ? ['-'] : x));
+}
+function projActions(r) {
+  const b = (text, title, fn) => Object.assign(el('button', { textContent: text, title }), { onclick: fn });
+  const items = projMenu(r), pick = (label) => items.find((x) => x[0] === label)?.[1];
+  return el('div', { className: 'pj-acts' },
+    b('파일', '이 프로젝트에서 파일 검색', pick('파일 검색')), b('내용', '이 프로젝트에서 내용 검색', pick('내용 검색')),
+    ...(pick('파일 트리에서 보기') ? [b('트리', '파일 트리에서 보기', pick('파일 트리에서 보기')), b('기록', 'Git 히스토리', pick('Git 히스토리'))] : []),
+    b('빼기', '프로젝트에서 빼기 (파일은 그대로)', pick('프로젝트에서 빼기')));
+}
+async function changeProjects(body) {
+  let r;
+  try { r = await api('POST', 'projects', {}, body); } catch (e) { toast(e.message); return null; }
+  proj.sig = ''; proj.loaded = false; await loadProjectPaths();   // 경로부터 바로 반영하고 상태는 이어서
+  if (state.view === 'projects') { drawProjects(); await loadProjects(); }
+  return r;
+}
+async function removeProject(r) { if (await changeProjects({ remove: [r.abs] })) toast(`${r.name}: 프로젝트에서 뺌`); }
+// 트리 우클릭: 이 파일·폴더가 든 repo 를 담기 / 빼기
+function projTreeMenu(p) {
+  const hit = proj.list.filter((r) => r.rel && !r.rel.startsWith('..') && (p === r.rel || p.startsWith(r.rel + '/'))).sort((a, b) => b.rel.length - a.rel.length)[0];
+  const add = ['📦 프로젝트에 추가', async () => { const r = await changeProjects({ addPath: p }); if (r) toast(`${r.added[0].split('/').pop()}: 프로젝트에 추가됨`); }];
+  if (!hit) return [add];
+  const out = [[`📦 프로젝트에서 빼기 (${hit.name})`, () => removeProject(hit)]];
+  if (p !== hit.rel) out.push(['📦 안쪽 repo 를 프로젝트에 추가', add[1]]);
+  return out;
+}
+// ＋: 작업 폴더의 repo 를 체크해서 담는다
+async function pickProjects() {
+  closeMenus();
+  const filter = el('input', { type: 'text', placeholder: '이름·경로로 거르기', autocomplete: 'off', spellcheck: false });
+  const list = el('div', { className: 'pj-pick' }, el('div', { className: 'git-empty', textContent: 'git repo 찾는 중…' }));
+  const count = el('span', { className: 'pj-count' });
+  const okBtn = el('button', { className: 'go', textContent: '담기', disabled: true }), noBtn = el('button', { textContent: '취소' }), again = el('button', { textContent: '다시 찾기' });
+  const box = el('div', { className: 'dlg ask pj-dlg' }, el('h3', { textContent: '프로젝트 고르기' }), filter, list, el('div', { className: 'btns' }, again, count, el('span', { className: 'sp' }), noBtn, okBtn));
+  const bg = el('div', { className: 'dlg-bg' }, box);
+  let repos = [], was = new Set(), on = new Set();
+  const d = { box, cancelValue: false,
+    done() { const i = dlgStack.indexOf(d); if (i < 0) return; dlgStack.splice(i, 1); bg.remove(); },
+    async submit() {
+      if (okBtn.disabled) return; d.done();
+      const add = [...on].filter((x) => !was.has(x)), remove = [...was].filter((x) => !on.has(x));
+      if (add.length || remove.length) await changeProjects({ add, remove });
+    } };
+  const tally = () => { count.textContent = `${on.size}개 선택 / ${repos.length}개`; };
+  const draw = () => {
+    const q = filter.value.trim().toLowerCase();
+    const shown = repos.filter((r) => !q || (r.name + ' ' + r.rel).toLowerCase().includes(q));
+    list.replaceChildren(...(shown.length ? shown.map((r) => {
+      const cb = el('input', { type: 'checkbox', checked: on.has(r.abs) });
+      cb.onchange = () => { if (cb.checked) on.add(r.abs); else on.delete(r.abs); tally(); };
+      return el('label', { title: r.abs }, cb, el('span', { className: 'pj-name', textContent: r.name }), el('span', { className: 'pj-path', textContent: r.rel || '(작업 폴더)' }));
+    }) : [el('div', { className: 'git-empty', textContent: repos.length ? '일치하는 repo 가 없습니다.' : 'git repo 를 찾지 못했습니다.' })]));
+    tally();
+  };
+  const load = async (fresh) => {
+    okBtn.disabled = true;
+    try {
+      const [c, mine] = await Promise.all([api('GET', 'projects/candidates', fresh ? { fresh: 1 } : {}), api('GET', 'projects', { status: 0 })]);
+      was = new Set(mine.repos.map((r) => r.abs)); on = new Set(was);
+      repos = c.repos.sort((a, b) => was.has(b.abs) - was.has(a.abs) || a.abs.localeCompare(b.abs));   // 이미 담은 것이 위
+      okBtn.disabled = false; draw();
+    } catch (e) { list.replaceChildren(el('div', { className: 'git-empty', textContent: e.message })); }
+  };
+  filter.oninput = draw; okBtn.onclick = () => d.submit(); noBtn.onclick = () => d.done(); again.onclick = () => load(true);
+  dlgStack.push(d); document.body.append(bg); filter.focus();
+  await load(false);
+}
+$('#btn-proj-add').onclick = pickProjects;
+$('#btn-proj-refresh').onclick = () => loadProjects(true);
+$('#btn-proj-files').onclick = () => projSearch('@mine', 'file');
+$('#btn-proj-find').onclick = () => projSearch('@mine', 'find');
+$('#proj-q').oninput = (e) => { proj.q = e.target.value; drawProjects(); };
 
 // ───────── Git 히스토리 · Blame · 원격(GitHub) 링크 ─────────
 // 우클릭 → Git ▸ : 저장소 전체 / 이 파일·폴더 / 선택한 줄 히스토리, Blame, GitHub 에서 열기·링크 복사
@@ -3909,6 +4047,7 @@ function runView(t) {
       try { t.where = await api('POST', 'run/checkout', {}, { name: t.name, branch: b }); } catch (e) { return toast(e.message); }
       drawWhere(); toast('⎇ ' + b + ' 로 전환됨' + (t.where.git?.dirty ? ` · 변경 ${t.where.git.dirty}개는 그대로` : ''));
       if (state.view === 'git') loadGit();
+      if (state.view === 'projects') loadProjects();
     };
     const items = r.local.map((b) => [(b === r.current ? '✓ ' : '  ') + b, () => sw(b), b === r.current ? 'disabled' : '']);
     if (r.remote.length) items.push(['-'], ...r.remote.map((x) => ['☁ ' + x.ref, () => sw(x.name)]));
@@ -5018,6 +5157,9 @@ function setView(v, forceShow) {
   state.view = v; store.set('view', v);
   $('#sidebar').classList.toggle('memo', v === 'memo');
   $('#sidebar').classList.toggle('git', v === 'git');
+  $('#sidebar').classList.toggle('projects', v === 'projects');
+  $('#proj-view').hidden = v !== 'projects';
+  if (v === 'projects') { $('#git-list').replaceChildren(); if (proj.loaded) drawProjects(); loadProjects(true); }
   $('#sidebar').classList.toggle('run', v === 'run');
   $('#sidebar').classList.toggle('db', v === 'db');
   $('#sidebar').classList.toggle('sql', v === 'sql');
@@ -5031,7 +5173,7 @@ function setView(v, forceShow) {
   $('#git-view').hidden = v !== 'git';
   document.querySelectorAll('#activity .act').forEach((b) => b.classList.toggle('on', b.dataset.view === v));
   if (forceShow) document.body.classList.remove('no-side');
-  if (v === 'git') loadGit();
+  if (v === 'git') { $('#proj-list').replaceChildren(); if (gitUi.loaded) drawGit(); loadGit(); }
   if (v === 'run') loadRun();
   if (v === 'db' || v === 'sql') loadDb();
   if (v === 'memo') { $('#memo-path').textContent = (state.memoDir || '').replace(state.home || '\u0000', '~'); loadMemos(); }
@@ -7052,11 +7194,11 @@ function galPathClick(t, abs) {
 function revealDirInTree(abs) {
   const rel = abs === state.root ? '' : abs.slice(state.root.length + 1);
   if (rel) return revealInTree(rel, true);
-  if (document.body.classList.contains('no-side') || ['memo', 'git', 'run', 'db', 'sql', 'wiki'].includes(state.view)) setView('files', true);
+  if (document.body.classList.contains('no-side') || ['memo', 'git', 'projects', 'run', 'db', 'sql', 'wiki'].includes(state.view)) setView('files', true);
   state.selected = ''; renderTree().then(() => { $('#tree').scrollTop = 0; });
 }
 async function revealInTree(rel, isDir) { // 해당 항목까지 폴더를 펼치고 선택한 뒤 화면 가운데로 스크롤
-  if (document.body.classList.contains('no-side') || ['memo', 'git', 'run', 'db', 'sql', 'wiki'].includes(state.view)) setView('files', true);
+  if (document.body.classList.contains('no-side') || ['memo', 'git', 'projects', 'run', 'db', 'sql', 'wiki'].includes(state.view)) setView('files', true);
   const parts = rel ? rel.split('/') : []; let acc = '';
   for (let i = 0; i < parts.length - (isDir ? 0 : 1); i++) { acc = acc ? acc + '/' + parts[i] : parts[i]; state.expanded.add(acc); }
   state.selected = rel; persistTabs(); await renderTree();
@@ -7101,7 +7243,7 @@ function drawPath(t) {
     const seg = el('span', { className: 'seg', textContent: s.label, title: inside ? (last ? '트리에서 파일 위치 보기' : '트리에서 이 폴더 보기') : isRoot ? '프로젝트 루트 (트리 맨 위로)' : '이 폴더를 워크스페이스로 열기' });
     seg.onclick = () => {
       if (inside) revealInTree(s.abs.slice(state.root.length + 1), !last);   // 프로젝트 안: 트리에서 펼치고 선택
-      else if (isRoot) { if (document.body.classList.contains('no-side') || ['memo', 'git', 'run', 'db', 'sql', 'wiki'].includes(state.view)) setView('files', true); state.selected = ''; renderTree().then(() => { $('#tree').scrollTop = 0; }); }
+      else if (isRoot) { if (document.body.classList.contains('no-side') || ['memo', 'git', 'projects', 'run', 'db', 'sql', 'wiki'].includes(state.view)) setView('files', true); state.selected = ''; renderTree().then(() => { $('#tree').scrollTop = 0; }); }
       else go(s.abs);   // 프로젝트 루트보다 위: 그 폴더를 워크스페이스로 연다
     };
     inner.append(seg); if (i < view.length - 1) inner.append(el('span', { className: 'sep', textContent: '/' }));
@@ -7546,7 +7688,7 @@ document.addEventListener('wheel', (e) => {
   api('PUT', 'last', {}, { root: info.root }).catch(() => {}); state.home = info.home;
   history.replaceState(null, '', '/?root=' + encodeURIComponent(info.root));
   $('#root-name').textContent = info.name; $('#root-name').title = info.root + '  (클릭 / ⌘⇧O: 폴더 열기)';
-  addRecent(info.root); await loadFavs(); await loadSettings(); loadRecent(); loadWiki(); refreshGit(); if (state.filter) await fetchFilterDirs(); drawFilterBtn(); watchIndex();
+  addRecent(info.root); await loadFavs(); await loadSettings(); loadRecent(); loadWiki(); loadProjectPaths(); refreshGit(); if (state.filter) await fetchFilterDirs(); drawFilterBtn(); watchIndex();
   state.expanded = new Set(store.get(wsKey('expanded'), []));
   for (const s of store.get(wsKey('tabs'), [])) {
     if (isEnc(s.path)) continue;   // 암호화 문서는 다시 열 때 암호를 묻는다

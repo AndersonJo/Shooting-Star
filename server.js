@@ -57,9 +57,16 @@ const readScopes = () => scopesCache ||= (() => {
   try { const d = JSON.parse(fs.readFileSync(SCOPES_FILE, 'utf8')); return Array.isArray(d) ? d.filter((x) => x && typeof x.name === 'string' && Array.isArray(x.dirs)).map((x) => ({ name: x.name, dirs: x.dirs.filter((d) => typeof d === 'string' && path.isAbsolute(d)) })) : []; } catch { return []; }
 })();
 // 이 워크스페이스 안에 있는 검색 범위 폴더들 (워크스페이스 기준 상대 경로, 중복·포함 관계 정리)
+// 프로젝트 탭에 담은 git repo (절대 경로). 워크스페이스와 상관없이 한 파일에 두고, 화면에는 지금 작업 폴더에 걸리는 것만 보인다
+const PROJECTS_FILE = path.join(path.dirname(FAV_FILE), 'projects.json');
+function readProjects() {
+  try { const d = JSON.parse(fs.readFileSync(PROJECTS_FILE, 'utf8')); return Array.isArray(d) ? d.filter((x) => typeof x === 'string' && path.isAbsolute(x)) : []; } catch { return []; }
+}
+const underRoot = (root, abs) => abs === root || abs.startsWith(root + path.sep);
+const liveProjects = (root) => readProjects().filter((d) => (underRoot(root, d) || underRoot(d, root)) && fs.existsSync(path.join(d, '.git'))).sort();   // 작업 폴더 안의 것 + 작업 폴더를 품은 repo
 function scopeRels(root) {
   const rels = new Set();
-  for (const sc of readScopes()) for (const d of sc.dirs) {
+  for (const sc of [...readScopes(), { dirs: readProjects() }]) for (const d of sc.dirs) {
     if (d === root) continue;   // 워크스페이스 전체를 범위로 잡은 경우는 우선순위 의미가 없다
     if (d.startsWith(root + '/')) rels.add(d.slice(root.length + 1));
   }
@@ -1020,8 +1027,23 @@ async function worktreesOf(root) {
 async function gitRepoOf(root, p) {   // 요청의 repo(절대경로)가 이 워크스페이스의 repo 인지 확인
   if (!p || !path.isAbsolute(p)) throw httpError(400, 'bad repo');
   const abs = path.resolve(p);
-  if (!(await findRepos(root)).includes(abs)) throw httpError(403, 'not a repo of this workspace');
+  // 담은 프로젝트 → 받아 둔 repo 목록 → 그래도 없으면 다시 훑는다 (diff·커밋마다 작업 폴더 전체를 훑지 않게)
+  if (!liveProjects(root).includes(abs) && !(await cachedRepos(root)).includes(abs) && !(await cachedRepos(root, true)).includes(abs)) throw httpError(403, 'not a repo of this workspace');
   return abs;
+}
+// repo 하나의 상태 (화면에 보내는 모양). fresh 가 아니면 감시 이벤트가 없었던 repo 는 캐시를 쓴다
+async function repoState(root, abs, fresh) {
+  const base = { abs, rel: path.relative(root, abs), name: path.basename(abs) };
+  try {
+    const { st, hasRemote } = await cachedGitStat(abs, fresh || !underRoot(root, abs));   // 작업 폴더 위쪽 repo 의 .git 은 감시 밖 → 항상 다시
+    const files = st.files.map((f) => { const rp = path.relative(root, path.join(abs, f.path)); return { ...f, rp: rp.startsWith('..') || path.isAbsolute(rp) ? null : rp }; });   // 작업 폴더 기준 경로 (트리 표시용)
+    return { ...base, ...st, files, hasRemote };
+  } catch (e) { return { ...base, error: gitMsg(e), files: [] }; }
+}
+async function repoStates(root, list, fresh) {   // 한 번에 6개씩
+  const out = []; let next = 0;
+  await Promise.all(Array.from({ length: Math.min(6, list.length) }, async () => { while (next < list.length) out.push(await repoState(root, list[next++], fresh)); }));
+  return out.sort((a, b) => a.abs.localeCompare(b.abs));
 }
 // `git status --porcelain=v1 -b -z` 해석
 function parseStatus(out) {
@@ -1568,20 +1590,34 @@ async function api(req, res, url, root) {
     }
     case 'GET /api/git/repos': { // 작업 폴더 안의 모든 repo 와 변경된 파일
       const fresh = url.searchParams.get('fresh') === '1' || !indexes.get(root)?.watcher;   // 감시가 없으면 캐시를 믿을 수 없다
-      const list = await cachedRepos(root, fresh), out = [];
-      let next = 0;
-      await Promise.all(Array.from({ length: Math.min(6, list.length) }, async () => {
-        while (next < list.length) {
-          const abs = list[next++], base = { abs, rel: path.relative(root, abs), name: path.basename(abs) };
-          try {
-            const { st, hasRemote } = await cachedGitStat(abs, fresh || !(abs === root || abs.startsWith(root + path.sep)));   // 작업 폴더 위쪽 repo 의 .git 은 감시 밖 → 항상 다시
-            const files = st.files.map((f) => { const rp = path.relative(root, path.join(abs, f.path)); return { ...f, rp: rp.startsWith('..') || path.isAbsolute(rp) ? null : rp }; });   // 작업 폴더 기준 경로 (트리 표시용)
-            out.push({ ...base, ...st, files, hasRemote });
-          } catch (e) { out.push({ ...base, error: gitMsg(e), files: [] }); }
-        }
-      }));
-      out.sort((a, b) => a.abs.localeCompare(b.abs));
-      return send(res, 200, { root, repos: out });
+      return send(res, 200, { root, repos: await repoStates(root, await cachedRepos(root, fresh), fresh) });
+    }
+    case 'GET /api/projects': { // 담은 프로젝트의 상태만 읽는다 (작업 폴더의 다른 repo 는 건드리지 않는다). status=0 이면 경로만
+      const list = liveProjects(root);
+      if (url.searchParams.get('status') === '0') return send(res, 200, { repos: list.map((abs) => ({ abs, rel: path.relative(root, abs), name: path.basename(abs), files: [] })) });
+      const fresh = url.searchParams.get('fresh') === '1' || !indexes.get(root)?.watcher;
+      return send(res, 200, { repos: await repoStates(root, list, fresh) });
+    }
+    case 'GET /api/projects/candidates': { // 담을 수 있는 repo (상태는 읽지 않는다)
+      const list = await cachedRepos(root, url.searchParams.get('fresh') === '1');
+      return send(res, 200, { repos: [...new Set([...list, ...liveProjects(root)])].sort().map((abs) => ({ abs, rel: path.relative(root, abs), name: path.basename(abs) })) });
+    }
+    case 'POST /api/projects': { // { add: [repo 절대경로], remove: [...], addPath: 작업 폴더 안의 파일·폴더 → 그것이 든 repo }
+      const body = JSON.parse((await readBody(req)) || '{}');
+      const add = Array.isArray(body.add) ? body.add.filter((d) => typeof d === 'string') : [], remove = new Set(Array.isArray(body.remove) ? body.remove : []);
+      if (typeof body.addPath === 'string') {
+        let dir = resolveSafe(root, body.addPath);
+        if (!isDirSafe(dir)) dir = path.dirname(dir);
+        while (!fs.existsSync(path.join(dir, '.git')) && path.dirname(dir) !== dir) dir = path.dirname(dir);
+        if (!fs.existsSync(path.join(dir, '.git'))) throw httpError(400, 'git repo 안의 파일·폴더가 아닙니다');
+        add.push(dir);
+      }
+      for (const d of add) if (!path.isAbsolute(d) || path.resolve(d) !== d || !(underRoot(root, d) || underRoot(d, root)) || !fs.existsSync(path.join(d, '.git'))) throw httpError(400, '이 작업 폴더의 git repo 가 아닙니다: ' + d);
+      const next = [...new Set([...readProjects(), ...add])].filter((d) => !remove.has(d));
+      fs.mkdirSync(path.dirname(PROJECTS_FILE), { recursive: true });
+      fs.writeFileSync(PROJECTS_FILE, JSON.stringify(next, null, 2) + '\n');
+      for (const [r, ix] of indexes) if (ix.truncated) rebuild(r, ix).then(() => broadcast(r, []));   // 잘린 인덱스는 프로젝트 폴더를 먼저 담도록 다시
+      return send(res, 200, { added: add });
     }
     case 'GET /api/git/diff': { // 변경 내용 (HEAD 대비). 새 파일은 전체를 추가로 표시
       const repo = await gitRepoOf(root, url.searchParams.get('repo')), f = url.searchParams.get('file') || '';
@@ -1606,18 +1642,21 @@ async function api(req, res, url, root) {
         await git(repo, ['add', '-A', '--', ...files]);
         await git(repo, ['commit', '-m', message.trim(), '--', ...files]);
       } catch (e) { throw httpError(500, gitMsg(e)); }
+      finally { gitStatCache.delete(repo); }
       let pushed = false, pushErr = '';
-      if (push) { try { await gitPush(repo); pushed = true; } catch (e) { pushErr = e.message; } }
+      if (push) { try { await gitPush(repo); pushed = true; } catch (e) { pushErr = e.message; } gitStatCache.delete(repo); }
       return send(res, 200, { ok: true, pushed, pushErr });
     }
     case 'POST /api/git/push': {
       const { repo: r } = JSON.parse(await readBody(req));
-      await gitPush(await gitRepoOf(root, r));
+      const repo = await gitRepoOf(root, r);
+      try { await gitPush(repo); } finally { gitStatCache.delete(repo); }
       return send(res, 200, { ok: true });
     }
     case 'POST /api/git/pull': { // fast-forward 만 허용 (병합 커밋/충돌을 만들지 않는다)
       const { repo: r } = JSON.parse(await readBody(req));
-      try { await git(await gitRepoOf(root, r), ['pull', '--ff-only'], { timeout: 120000 }); } catch (e) { throw httpError(500, gitMsg(e)); }
+      const repo = await gitRepoOf(root, r);
+      try { await git(repo, ['pull', '--ff-only'], { timeout: 120000 }); } catch (e) { throw httpError(500, gitMsg(e)); } finally { gitStatCache.delete(repo); }
       return send(res, 200, { ok: true });
     }
     case 'POST /api/git/log': return send(res, 200, await gitLog(root, p, JSON.parse((await readBody(req)) || '{}')));

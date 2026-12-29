@@ -11,6 +11,7 @@
 <body>
 <nav id="activity">
   <button class="act on" data-view="files" title="파일"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+  <button class="act" data-view="projects" title="프로젝트 — 골라 담은 git repo 의 커밋 · 검색"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg></button>
   <button class="act" data-view="wiki" title="위키 — 지정한 폴더를 제목으로 보는 페이지"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 6.5C10 5 7 4.5 4 5v13c3-.5 6 0 8 1.5 2-1.5 5-2 8-1.5V5c-3-.5-6 0-8 1.5zM12 6.5v13"/></svg></button>
   <button class="act" data-view="memo" title="메모 (⌘/Ctrl+Alt+N: 새 메모)"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 4h11l3 3v13H5z"/><path d="M8.5 10h7M8.5 14h7M8.5 17.5h4"/></svg></button>
   <button class="act" data-view="git" title="Git — 변경된 파일 커밋/푸시"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="6" cy="6" r="2.2"/><circle cx="6" cy="18" r="2.2"/><circle cx="18" cy="9" r="2.2"/><path d="M6 8.2v7.6M18 11.2c0 4-6 3-11 5.6"/></svg></button>
@@ -62,6 +63,12 @@
   <div id="wiki-view" hidden>
     <div class="mv-head"><span>위키</span><button id="btn-wiki-new" title="새 문서 (지금 보는 문서와 같은 위치)">＋</button><button id="btn-wiki-dir" title="새 폴더 (지금 보는 문서와 같은 위치)">▢</button><button id="btn-wiki-refresh" title="새로고침">⟳</button></div>
     <div id="wiki-tree"></div>
+  </div>
+  <div id="proj-view" hidden>
+    <div class="mv-head"><span>프로젝트</span><button id="btn-proj-add" title="프로젝트 고르기">＋</button><button id="btn-proj-refresh" title="새로고침">⟳</button></div>
+    <div class="pj-search"><button id="btn-proj-files" title="담은 프로젝트 전체에서 파일 검색">파일 검색</button><button id="btn-proj-find" title="담은 프로젝트 전체에서 내용 검색">내용 검색</button></div>
+    <input id="proj-q" placeholder="프로젝트·브랜치·바뀐 파일 거르기" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+    <div id="proj-list"></div>
   </div>
   <div id="git-view" hidden>
     <div class="mv-head"><span>Git</span><button id="btn-git-refresh" title="새로고침">⟳</button></div>
