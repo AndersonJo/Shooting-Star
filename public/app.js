@@ -2024,7 +2024,12 @@ function filterPalette(q, keepSel) {
   const cur = keepSel && pal.items[pal.sel] && key(pal.items[pal.sel]);   // 목록이 뒤에서 갱신돼도 고르던 항목은 유지
   pal.at = at; pal.items = res; pal.sel = cur ? Math.max(0, res.findIndex((x) => key(x) === cur)) : 0; drawPalette();
 }
-function palOpen(x) { closePalette(); x.h ? openHeading(x.f, x.h) : x.d ? (dirGallery(x.f), revealInTree(x.f, true)) : openFile(x.f, undefined, pal.at || undefined); }   // 폴더: 트리에서 누른 것과 같게 (갤러리 미리보기 탭 + 트리에서 펼쳐 선택)
+function palOpen(x) { closePalette(); x.h ? openHeading(x.f, x.h) : x.d ? palOpenDir(x.f) : openFile(x.f, undefined, pal.at || undefined); }
+// 폴더: 트리에서 누른 것과 같게 (갤러리 미리보기 탭 + 트리에서 펼쳐 선택). 위키에서는 파일 탭으로 넘어가지 않고 그 위키 페이지를 연다 (위키 밖 폴더는 갤러리만)
+function palOpenDir(f) {
+  if (state.view !== 'wiki') { dirGallery(f); revealInTree(f, true); return; }
+  const n = wiki.map.get(f); n ? openWikiNode(n) : dirGallery(f);
+}
 // md 제목으로 이동: 편집/분할이면 그 줄로, 보기/스마트 편집이면 그려진 제목으로 스크롤
 async function openHeading(f, h) {
   await openFile(f);
@@ -2210,13 +2215,24 @@ function selectedPath(relative) {
   return relative ? (sel || '.') : (sel ? state.root + '/' + sel : state.root);
 }
 const inTree = () => !!document.activeElement?.closest('#tree');
+// 위키에서는 위키 트리나 위쪽 탭을 고른 상태(글자 선택·입력칸이 아닐 때)의 ⌘C 가 보고 있는 문서의 경로 (본문 없는 폴더 페이지는 폴더)
+function wikiCopyPath(relative) {
+  const t = cur(), a = document.activeElement;
+  if (state.view !== 'wiki' || !t || t.kind === 'gallery' || String(getSelection())) return null;
+  if (a && a !== document.body && !a.closest('#wiki-tree, #tabs, #activity')) return null;
+  const n = wikiNodeOf(t), rel = t.kind === 'wikidir' ? t.key : n?.file || t.path;
+  if (isMemo(rel) || isExt(rel) || isDrop(rel) || rel.startsWith('@')) return null;
+  return relative ? rel || '.' : rel ? state.root + '/' + rel : state.root;
+}
 document.addEventListener('keydown', (e) => {
-  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'c' || !inTree()) return;
-  e.preventDefault(); copy(selectedPath(e.shiftKey), e.shiftKey ? '상대 경로 복사됨' : '전체 경로 복사됨');
+  if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'c') return;
+  const p = inTree() ? selectedPath(e.shiftKey) : wikiCopyPath(e.shiftKey); if (p === null) return;
+  e.preventDefault(); copy(p, e.shiftKey ? '상대 경로 복사됨' : '전체 경로 복사됨');
 }, true);
 document.addEventListener('copy', (e) => { // 메뉴(네이티브 앱의 편집 > 복사하기)로 들어온 복사 요청
-  if (!inTree() || String(getSelection())) return;
-  e.preventDefault(); e.clipboardData.setData('text/plain', selectedPath(false)); toast('전체 경로 복사됨');
+  if (String(getSelection())) return;
+  const p = inTree() ? selectedPath(false) : wikiCopyPath(false); if (p === null) return;
+  e.preventDefault(); e.clipboardData.setData('text/plain', p); toast('전체 경로 복사됨');
 });
 
 // ───────── 단축키 ─────────
@@ -5188,7 +5204,7 @@ function drawWiki() {
     const arrow = el('span', { className: 'arrow', textContent: n.children.length ? (open ? '▼' : '▶') : '' });
     const add = el('button', { className: 'wk-add', textContent: '＋', title: '하위 문서 추가' });
     const row = el('div', { className: 'row' + (act && act.key === n.key ? ' sel' : '') + (depth ? '' : ' wk-root'), title: n.title + '\n' + (n.file || n.key || state.root) }, arrow,
-      n.attach ? el('span', { className: 'ico k-' + kindOf(n.name), textContent: iconOf(n.name) }) : n.dir && depth ? el('span', { className: 'ico', textContent: '📁' }) : '',
+      !depth ? '' : n.dir ? el('span', { className: 'ico dir' }) : el('span', { className: 'ico k-' + kindOf(n.name), textContent: iconOf(n.name) }),   // 두 줄(제목·파일명)짜리 줄이 이어지므로 줄마다 첫 줄 앞에 아이콘
       el('span', { className: 'nm' }, el('span', { textContent: (depth ? '' : '📚 ') + n.title }), depth && wikiName(n) ? el('small', { textContent: wikiName(n) }) : ''), n.attach ? '' : add);
     row.style.paddingLeft = 6 + depth * 14 + 'px';
     arrow.onclick = (e) => { e.stopPropagation(); if (!n.children.length) return openWikiNode(n); wikiOpen().has(n.key) ? wikiOpen().delete(n.key) : wikiOpen().add(n.key); saveWikiOpen(); drawWiki(); };

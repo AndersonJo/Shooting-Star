@@ -1417,6 +1417,8 @@ a.hv-a:hover { text-decoration: underline; }
 #wiki-view[hidden] { display: none; }
 #wiki-tree { flex: 1; min-height: 0; overflow: auto; padding: 4px 0; }
 #wiki-tree .row { height: auto; min-height: 26px; }
+#wiki-tree .row .ico { align-self: flex-start; margin-top: 4px; line-height: 16px; }
+#wiki-tree .row:has(.nm small) { margin-bottom: 2px; }
 #wiki-tree .row .nm { flex: 1; display: flex; flex-direction: column; justify-content: center; padding: 2px 0; line-height: 1.35; }
 #wiki-tree .row .nm > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #wiki-tree .row .nm small { font-size: 11px; color: var(--fg2); }
