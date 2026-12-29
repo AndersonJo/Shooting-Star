@@ -1449,3 +1449,6 @@ button.wk-link:hover { background: none; text-decoration: underline; }
 .pj-name { font-weight: 600; white-space: nowrap; }
 .pj-path { color: var(--fg2); font: 11.5px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .pj-count { font-size: 12px; color: var(--fg2); align-self: center; }
+.ff-pv.ff-md { font: inherit; padding: 0; }
+.ff-md .md { padding: 16px 20px 40px; }
+.ff-md .md > .cur { background: var(--bar); border-radius: 4px; }

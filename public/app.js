@@ -2909,6 +2909,31 @@ function codePeek(content, path, line, before, after) {
   });
   return pv;
 }
+// md 는 보기 모드로. 최상위 블록마다 원문 줄 위치를 알고 있어야 일치한 줄의 블록을 강조할 수 있다
+function mdPeek(content, path, line, term) {
+  marked.setOptions({ gfm: true, breaks: settings.mdBreaks !== false });
+  const t = { path, content }, toks = mdFixTokens(marked.lexer(mdFixSource(content))), doc = el('div', { className: 'md' }), atts = [];
+  let at = 1;   // 1부터
+  for (const tk of toks) {
+    const start = at; at += tk.raw.split('\n').length - 1;
+    if (tk.type === 'space') continue;
+    const box = el('div', { className: line >= start && line < start + mdRawLines(tk.raw) ? 'cur' : '' });
+    let h = null; try { h = marked.parser(Object.assign([tk], { links: toks.links || {} })); } catch {}
+    box.append(...mdBlockNodes(h, t, atts, tk.raw)); doc.append(box);
+  }
+  if (atts.length) fillAttSizes(atts);
+  if (term) markTerm(doc, term.toLowerCase());
+  return el('div', { className: 'ff-pv ff-md' }, doc);
+}
+function markTerm(root, term) {   // 일치한 글자에 <mark>
+  const nodes = [], w = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n; (n = w.nextNode());) if (n.nodeValue.toLowerCase().includes(term)) nodes.push(n);
+  for (const n of nodes) {
+    const s = n.nodeValue, low = s.toLowerCase(), frag = document.createDocumentFragment(); let last = 0;
+    for (let i = low.indexOf(term); i >= 0; i = low.indexOf(term, last)) { frag.append(s.slice(last, i), el('mark', { textContent: s.slice(i, i + term.length) })); last = i + term.length; }
+    frag.append(s.slice(last)); n.replaceWith(frag);
+  }
+}
 async function selectHit(i) {
   if (i < 0 || !ff.items[i]) return; ff.sel = i; const it = ff.items[i];
   document.querySelectorAll('#ff-list .ff-hit.sel').forEach((n) => n.classList.remove('sel'));
@@ -2917,9 +2942,10 @@ async function selectHit(i) {
   try {
     if (ff.cache.path !== it.path) ff.cache = { path: it.path, text: (await api('GET', 'file', { path: it.path })).content };
     if (ff.sel !== i) return;
-    const pv = codePeek(ff.cache.text, it.path, it.line, 10, 16);
+    const md = kindOf(it.path) === 'md', term = (ff.cache.text.split('\n')[it.line - 1] || '').substr(it.col, it.len);
+    const pv = md ? mdPeek(ff.cache.text, it.path, it.line, term) : codePeek(ff.cache.text, it.path, it.line, 10, 16);
     $('#ff-prev').replaceChildren(el('div', { className: 'ff-pv-h', textContent: it.path }), pv);
-    pv.querySelector('.cur')?.scrollIntoView({ block: 'center' });
+    (pv.querySelector('.cur mark') || pv.querySelector('.cur'))?.scrollIntoView({ block: 'center' });
   } catch { $('#ff-prev').replaceChildren(el('div', { className: 'ff-pv-h', textContent: '미리보기를 불러올 수 없습니다' })); }
 }
 function openHit(i) {
