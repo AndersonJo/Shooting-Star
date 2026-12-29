@@ -1486,9 +1486,9 @@ async function api(req, res, url, root) {
       const { name, lang } = JSON.parse(await readBody(req));
       const ext = { bash: '.sh', python: '.py', node: '.js' }[lang] || '.sh';
       const body = { '.sh': '#!/usr/bin/env bash\nset -euo pipefail\n\necho "hello from ${SS_RUN_NAME}"\n', '.py': '#!/usr/bin/env python3\nimport os\n\nprint("hello from", os.environ["SS_RUN_NAME"])\n', '.js': '#!/usr/bin/env node\nconsole.log("hello from", process.env.SS_RUN_NAME);\n' }[ext];
-      const tmp = path.join(os.tmpdir(), `ss-new-${process.pid}-${Date.now()}${ext}`);
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ss-new-')), tmp = path.join(dir, (/^[\w가-힣][\w가-힣.-]*$/.test(name) ? name : 'script') + ext);   // 임시 파일의 이름이 그대로 스크립트 파일 이름이 된다
       fs.writeFileSync(tmp, body);
-      try { RUN.add({ name, description: '' }, tmp, {}); } finally { fs.rmSync(tmp, { force: true }); }
+      try { RUN.add({ name, description: '' }, tmp, {}); } finally { fs.rmSync(dir, { recursive: true, force: true }); }
       const m = RUN.get(name);
       return send(res, 200, { name, script: m.scriptPath, manifest: m.manifest });
     }
@@ -1620,10 +1620,10 @@ async function api(req, res, url, root) {
       return send(res, 200, { added: add });
     }
     case 'GET /api/git/diff': { // 변경 내용 (HEAD 대비). 새 파일은 전체를 추가로 표시
-      const repo = await gitRepoOf(root, url.searchParams.get('repo')), f = url.searchParams.get('file') || '';
-      resolveSafe(repo, f);
+      const repo = await gitRepoOf(root, url.searchParams.get('repo')), f = url.searchParams.get('file') || '', from = url.searchParams.get('from') || '';
+      resolveSafe(repo, f); if (from) resolveSafe(repo, from);
       let diff = '';
-      try { diff = await git(repo, ['diff', 'HEAD', '--no-color', '--', f]); }
+      try { diff = await git(repo, ['diff', 'HEAD', '-M', '--no-color', '--', ...(from ? [from] : []), f]); }
       catch { try { diff = await git(repo, ['diff', '--no-color', '--', f]); } catch {} }   // 첫 커밋 전에는 HEAD 가 없다
       if (!diff.trim()) {
         const r = spawnSync('git', ['-C', repo, 'diff', '--no-color', '--no-index', '--', '/dev/null', f], { env: GIT_VIEW_ENV, maxBuffer: 4 << 20 });   // 추적되지 않는 새 파일 (변경이 있으면 종료 코드 1)
@@ -1633,14 +1633,15 @@ async function api(req, res, url, root) {
       return send(res, 200, { diff: diff.length > MAX ? diff.slice(0, MAX) + '\n… (이하 생략)' : diff });
     }
     case 'POST /api/git/commit': { // 선택한 파일만 커밋 (선택 사항: 이어서 push)
-      const { repo: r, files, message, push } = JSON.parse(await readBody(req));
+      const { repo: r, files, froms = [], message, push } = JSON.parse(await readBody(req));
       const repo = await gitRepoOf(root, r);
       if (typeof message !== 'string' || !message.trim()) throw httpError(400, '커밋 메시지를 입력하세요');
       if (!Array.isArray(files) || !files.length || !files.every((f) => typeof f === 'string' && f)) throw httpError(400, '커밋할 파일을 선택하세요');
-      for (const f of files) resolveSafe(repo, f);
+      if (!Array.isArray(froms) || !froms.every((f) => typeof f === 'string' && f)) throw httpError(400, 'bad froms');
+      for (const f of [...files, ...froms]) resolveSafe(repo, f);
       try {
         await git(repo, ['add', '-A', '--', ...files]);
-        await git(repo, ['commit', '-m', message.trim(), '--', ...files]);
+        await git(repo, ['commit', '-m', message.trim(), '--', ...files, ...froms]);   // froms: 이름을 바꾼 파일의 옛 경로 (빼면 옛 파일이 repo 에 남는다)
       } catch (e) { throw httpError(500, gitMsg(e)); }
       finally { gitStatCache.delete(repo); }
       let pushed = false, pushErr = '';

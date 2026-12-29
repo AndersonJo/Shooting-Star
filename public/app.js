@@ -438,7 +438,7 @@ function endTreeSearch(focusTree) {
 $('#ts-input').oninput = (e) => runTreeSearch(e.target.value);
 $('#ts-input').onblur = () => endTreeSearch(false);
 $('#ts-input').onkeydown = (e) => {
-  if (e.isComposing) return;   // 한글 조합 중에는 키를 가로채지 않는다
+  if (e.isComposing || e.keyCode === 229) return;   // 한글 조합 중에는 키를 가로채지 않는다 (WebKit 은 조합을 끝내는 Enter 가 229 만 온다)
   const k = e.key.toLowerCase();
   if (e.key === 'Escape') { e.preventDefault(); endTreeSearch(true); }
   else if (e.key === 'ArrowDown' || (e.ctrlKey && k === 'n')) { e.preventDefault(); e.stopPropagation(); tsGo(ts.idx + 1); }   // stopPropagation: Ctrl+P 가 전역 단축키(팔레트 열기)로 넘어가지 않게
@@ -469,7 +469,8 @@ async function openFile(p, mode, at) {
       t = tabOf(p);   // 불러오는 사이에 같은 파일이 이미 열렸으면 (더블클릭) 탭을 또 만들지 않는다
       if (!t) { t = { path: p, content: f.content, orig: f.content, mtime: f.mtime, kind, mode: mode || DEFAULT_MODE[kind], pass: f.pass }; state.tabs.push(t); }
     } catch (e) {
-      if (e.status !== 415) { toast(`열 수 없음: ${e.message}`); return; }
+      if (e.message === 'not a file') return palOpenDir(p.replace(/\/+$/, ''));   // 폴더를 가리키는 링크
+      if (e.status !== 415) { toast(/ENOENT/.test(e.message) ? `파일이 없습니다: ${p}` : `열 수 없음: ${e.message}`); return; }
       t = tabOf(p); if (!t) { t = { path: p, content: '', orig: '', mtime: 0, kind: 'file', mode: 'view' }; state.tabs.push(t); }   // 글자 파일이 아님 → 첨부 파일 뷰어
     }
     if (seq !== openSeq) { persistTabs(); renderTabs(); return; }   // 그사이 다른 파일을 열었다: 탭만 만들고 화면은 빼앗지 않는다
@@ -753,7 +754,7 @@ function renderTabs() {
     const x = el('span', { className: 'x', title: '닫기 (⌘W)' });
     x.onclick = (e) => { e.stopPropagation(); closeTab(t.path); };
     const tab = el('div', { className: 'tab' + (t.path === state.active ? ' active' : '') + (dirty(t) ? ' dirty' : '') + (t.conflict ? ' conflict' : '') + (t.missing ? ' missing' : '') + (t.preview ? ' preview' : ''), title: (t.kind === 'gallery' ? `이미지: ${t.dir}` + (t.preview ? '\n트리에서 연 미리보기 탭 — 트리에서 다른 폴더를 누르면 이 탭에서 바뀝니다' : '') : t.kind === 'diff' ? `${t.repoName}: ${t.file} — 변경 내용` : t.kind === 'history' ? histTitle(t) : t.kind === 'run' ? `Run: ${t.name}` : t.kind === 'sql' ? `SQL: ${t.connName}` : t.kind === 'sqlview' ? `저장된 쿼리: ${t.q.path}` : t.kind === 'wikidir' ? t.key || state.root : t.path) + (t.conflict ? '  — 외부에서도 수정됨' : '') + (t.missing ? '  — 삭제/이동됨' : '') },
-      el('span', { textContent: t.kind === 'gallery' ? '🖼 ' + (t.dir.split('/').pop() || '/') : isMemo(t.path) ? (memoTitle(t.content) || '새 메모') : t.kind === 'diff' ? t.file.split('/').pop() + ' (diff)' : t.kind === 'history' ? histLabel(t) : t.kind === 'run' ? '▶ ' + t.name : t.kind === 'sql' ? '🗄 ' + t.connName + (t.n > 1 ? ' #' + t.n : '') : t.kind === 'sqlview' ? '★ ' + t.q.name : wikiTitle(t) || t.path.split('/').pop() }), x);
+      el('span', { textContent: t.kind === 'gallery' ? '🖼 ' + (t.dir.split('/').pop() || '/') : isMemo(t.path) ? (memoTitle(t.content) || '새 메모') : t.kind === 'diff' ? t.file.split('/').slice(state.tabs.some((o) => o !== t && o.kind === 'diff' && o.file.split('/').pop() === t.file.split('/').pop()) ? -2 : -1).join('/') + ' (diff)' : t.kind === 'history' ? histLabel(t) : t.kind === 'run' ? '▶ ' + t.name : t.kind === 'sql' ? '🗄 ' + t.connName + (t.n > 1 ? ' #' + t.n : '') : t.kind === 'sqlview' ? '★ ' + t.q.name : wikiTitle(t) || t.path.split('/').pop() }), x);
     tab.onclick = () => { flushAll(); state.active = t.path; state.selected = t.kind === 'gallery' ? '' : t.path; persistTabs(); renderAll(); };
     tab.onauxclick = (e) => e.button === 1 && closeTab(t.path);
     tab.oncontextmenu = (e) => { // 탭 우클릭: 닫기 / 다른 탭 모두 닫기 / 오른쪽 탭 모두 닫기 / 모두 닫기
@@ -1223,6 +1224,12 @@ function mdMorphKids(parent, o, n, ref) {   // o: parent 안의 기존 노드들
   out.push(...o.slice(o.length - k)); return out;
 }
 const mdMorphList = (root, o, n, ref) => mdMorphKids(root, o, n, ref);
+function scrollToAnchor(key, id, tries = 20) {   // 문서가 그려질 때까지 잠깐 기다렸다가 그 제목으로
+  if (state.active !== key) return;
+  try { id = decodeURIComponent(id); } catch {}
+  const hit = document.querySelector('#content .md [id="' + CSS.escape(MD_ID + id) + '"]');
+  if (hit) hit.scrollIntoView(); else if (tries) setTimeout(() => scrollToAnchor(key, id, tries - 1), 50);
+}
 function renderMarkdown(t, htmlOverride) { // htmlOverride: 이미 변환/정화된 HTML 조각(스마트 편집의 블록)
   marked.setOptions({ gfm: true, breaks: settings.mdBreaks !== false });   // 문단 안의 줄바꿈을 그대로 줄바꿈으로 (설정에서 끄면 표준 마크다운처럼 한 줄로 이어 붙임)
   const html = htmlOverride ?? mdSanitize(marked.parser(mdLex(t.content)));
@@ -1280,7 +1287,7 @@ function mdPost(doc, t, atts) {
       const key = rp.startsWith('@') ? rp : (isMemo(t.path) ? '@memo/' : '') + rp;
       const isAtt = kindOf(key) === 'file' || /(^|\/)assets\/files\//.test(rp) || (isMemo(key) && /^@memo\/files\//.test(key));   // assets/files/ 안이면 글자 파일도 카드로
       if (isAtt && !a.querySelector('img')) attachCard(a, key, atts);
-      else a.onclick = (e) => { e.preventDefault(); openFile(key); };
+      else a.onclick = async (e) => { e.preventDefault(); await openFile(key); if (h.includes('#')) scrollToAnchor(key, h.slice(h.indexOf('#') + 1)); };
     }
   });
   mdPathLinks(doc, t, base);
@@ -1543,7 +1550,7 @@ $('#tree').addEventListener('contextmenu', (ev) => {
     ...(clip || state.platform === 'darwin' ? (() => { const dest = baseDir ? state.root + '/' + baseDir : state.root, M = modKey(); return [['붙여넣기\t' + M + 'V', () => clipPaste(dest)], ['여기로 이동\t' + M + '⌥V', () => clipPaste(dest, true)]]; })() : []),
     ...(row ? [[favs.includes(favKey(p, isDir)) ? '즐겨찾기에서 제거' : '★ 즐겨찾기에 추가', () => toggleFavDir(favKey(p, isDir))]] : []),
     ...(row ? [['★ collection 에 넣기', null, '', favColMenu(favKey(p, isDir), favColOf(favKey(p, isDir)))]] : []),
-    ...(row && isDir ? [['🔎 검색 범위에 추가', null, '', scopeMenu(p)]] : []),
+    ...(row && isDir ? [['📚 위키로 지정', () => designateWiki(state.root + '/' + p)], ['🔎 검색 범위에 추가', null, '', scopeMenu(p)]] : []),
     ...(row && !isMemo(p) && !isExt(p) ? projTreeMenu(p) : []),
     [isDir ? `${FM}에서 열기` : `${FM}에서 보기`, () => revealPath(p, 'reveal')],
     ...(isDir ? [['🖼 이미지 갤러리로 보기', () => openGallery(p ? state.root + '/' + p : state.root)]] : []),
@@ -1627,6 +1634,7 @@ async function lockAll() { // 암호를 잊고 열린 암호화 문서를 닫는
 }
 setInterval(() => { if ((vault.pass || state.tabs.some((t) => t.pass)) && Date.now() - vault.used > VAULT_IDLE_MS) lockAll(); }, 60000);
 
+const focusEditor = () => requestAnimationFrame(() => { const t = cur(); if (t && (t.mode === 'edit' || t.mode === 'split')) edTa()?.focus(); else document.activeElement?.blur?.(); });
 async function revealPath(rel, action) { // Finder / 파일 관리자 / 터미널 / 기본 앱
   try { await api('POST', 'reveal', { path: rel }, { action }); } catch (e) { toast('열 수 없음: ' + e.message); }
 }
@@ -1639,7 +1647,7 @@ async function createEntry(dir, isDir) {
     for (let d = dirOf(p); d; d = dirOf(d)) state.expanded.add(d);
     if (dir) state.expanded.add(dir);
     childrenCache.clear();
-    if (!isDir) await openFile(p); else { state.selected = p; await renderTree(); $('#tree .row.sel, #tree .row.selected')?.scrollIntoView({ block: 'nearest' }); }
+    if (!isDir) { await openFile(p); focusEditor(); } else { state.selected = p; await renderTree(); $('#tree .row.sel, #tree .row.selected')?.scrollIntoView({ block: 'nearest' }); }
   } catch (e) { toast(e.message); }
 }
 async function renameEntry(p) {
@@ -1648,6 +1656,8 @@ async function renameEntry(p) {
   try {
     await api('POST', 'rename', { path: p }, { to });
     state.tabs.forEach((t) => { // 열린 탭 경로 갱신
+      if (t.kind === 'gallery') { const old = state.root + '/' + p; if (t.dir === old || t.dir.startsWith(old + '/')) { const was = t.path; t.dir = state.root + '/' + to + t.dir.slice(old.length); t.path = '@gal' + t.dir; t.g = null; if (state.active === was) state.active = t.path; } return; }
+      if (t.kind === 'wikidir' && (t.key === p || t.key.startsWith(p + '/'))) { const was = t.path; t.key = to + t.key.slice(p.length); t.path = '@wiki/' + t.key; if (state.active === was) state.active = t.path; return; }
       if (t.path === p || t.path.startsWith(p + '/')) {
         if (state.active === t.path) state.active = to + t.path.slice(p.length);
         t.path = to + t.path.slice(p.length); t.kind = kindOf(t.path);
@@ -1658,14 +1668,29 @@ async function renameEntry(p) {
     const moved = (x) => (x === p || x.startsWith(p + '/') ? to + x.slice(p.length) : x);   // 펼친 폴더·선택도 새 경로로
     state.expanded = new Set([...state.expanded].map(moved)); if (state.selected) state.selected = moved(state.selected);
     childrenCache.clear(); persistTabs(); renderAll();
+    await moveFavs(p, to);
+    await loadWiki();   // 위키 트리·즐겨찾기가 새 경로를 바로 알도록
   } catch (e) { toast(e.message); }
+}
+// 이름이 바뀐(to) 또는 지워진(to 없음) 경로를 즐겨찾기·collection 에도 반영
+async function moveFavs(p, to) {
+  const abs = state.root + '/' + p, next = (key) => {
+    const f = favIsFile(key) ? 'f:' : '', a = key.slice(f.length);
+    return a !== abs && !a.startsWith(abs + '/') ? key : to ? f + state.root + '/' + to + a.slice(abs.length) : null;
+  };
+  if (favs.every((k) => next(k) === k)) return;
+  favCols.where = Object.fromEntries(Object.entries(favCols.where).map(([k, v]) => [next(k), v]).filter(([k]) => k));
+  favs = favs.map(next).filter(Boolean);
+  await saveFavs(); await saveFavCols();
 }
 async function deleteEntry(p, isDir) {
   if (!await uiConfirm(`삭제할까요? (되돌릴 수 없음)\n${p}${isDir ? '/ (하위 전체)' : ''}`, { ok: '삭제', danger: true })) return;
   try {
     await api('DELETE', 'file', { path: p });
-    state.tabs.filter((t) => t.path === p || t.path.startsWith(p + '/')).forEach((t) => { t.content = t.orig; closeTab(t.path); });
+    const gone = state.root + '/' + p;
+    state.tabs.filter((t) => t.path === p || t.path.startsWith(p + '/') || (t.kind === 'gallery' && (t.dir === gone || t.dir.startsWith(gone + '/')))).forEach((t) => { t.content = t.orig; closeTab(t.path); });
     childrenCache.clear(); renderAll();
+    await moveFavs(p);
     return true;
   } catch (e) { toast(e.message); }
 }
@@ -1737,7 +1762,12 @@ function scopeMenu(rel) {
 
 // ───────── 빠른 열기 (⌘P) ─────────
 const pal = { files: null, fset: new Set(), dset: new Set(), trees: [], at: null, dirs: [], ts: 0, heads: null, headsTs: 0, withHeads: store.get('palHeads', true), loading: null, items: [], sel: 0, dir: '', scope: '', rels: null };
+// 떠 있는 패널(빠른 열기·내용 검색·열기 창)을 열기 전의 포커스: Esc 로 닫으면 되돌린다
+let panelBack = null;
+const keepFocus = () => { const a = document.activeElement; if (a && !a.closest('#palette, #find, #picker')) panelBack = a; };
+const backFocus = () => { if (panelBack?.isConnected) panelBack.focus(); };
 function openPalette() {
+  keepFocus();
   closePicker(); if ($('#find') && !$('#find').hidden) closeFind();   // 떠 있는 패널은 하나만 (겹치면 뒤의 것이 키를 받는다)
   $('#palette').hidden = false; const inp = $('#pal-input'); inp.value = ''; inp.focus();
   pal.dir = searchDir(); setPalHeads(pal.withHeads, true); setPalScope(tabScope() || store.get('palScope', store.get('palInDir', false) ? '@dir' : ''));
@@ -1812,7 +1842,7 @@ function matchWords(ql, sl, off = 0) { // 띄어 쓴 낱말들이 이 순서로 
 }
 // md 제목 일치: 낱말 시작에서 이어 맞음(tier 0) > 낱말 중간에서 이어 맞음(1) > 낱말 순서 일치(2) > 순서와 상관없이 낱말이 다 있음(3)
 function matchText(q, s) {
-  const ql = q.toLowerCase().trim(), sl = s.toLowerCase(), i = sl.indexOf(ql);
+  const ql = q.normalize('NFC').toLowerCase().trim(), sl = s.normalize('NFC').toLowerCase(), i = sl.indexOf(ql);
   if (i >= 0) return { tier: i === 0 || /[\s\p{P}\p{S}]/u.test(sl[i - 1]) ? 0 : 1, pos: rangeOf(i, ql.length) };
   const pos = matchWords(ql, sl); if (pos) return { tier: 2, pos };
   const any = matchAnyOrder(ql, s, sl, 0); return any && { tier: 3, pos: any.pos };
@@ -1973,9 +2003,9 @@ function filterPalette(q, keepSel) {
   const tabs = state.tabs.map((t) => t.path).filter((p) => !isMemo(p) && inScope(p));
   const rank = palRanker([...new Set([...palHistory(), ...tabs])]);
   const files = (pal.files || []).filter(inScope);
-  const { q: pq, at } = parsePalQuery(q), dotted = /^[\w$]+(\.[\w$]+){2,}$/.test(pq) ? pq.replace(/\./g, '/') : '', rests = new Map(pres.map((p) => [p, restUnder(state.root + '/' + p, pq)]));
+  const { q: pq, at } = parsePalQuery(q.normalize('NFC')), dotted = /^[\w$]+(\.[\w$]+){2,}$/.test(pq) ? pq.replace(/\./g, '/') : '', rests = new Map(pres.map((p) => [p, restUnder(state.root + '/' + p, pq)]));
   const match = (f) => { // 범위 폴더 이름 자체가 경로 일치로 잡히지 않도록 범위 아래 경로로만 비교
-    const pre = preOf(f) || '', n = pre.length, sub = f.slice(n), rest = rests.get(pre);
+    const pre = preOf(f) || '', n = pre.normalize('NFC').length, sub = f.slice(pre.length).normalize('NFC'), rest = rests.get(pre);
     let m = matchFile(pq, sub);
     if (!m && rest) { // 열어 둔 폴더 이름부터 적은 경로: 바로 그 자리면 정확한 일치, 아니면 건너뛴 일치로
       if (sub.toLowerCase().startsWith(rest.toLowerCase()) && !sub.includes('/', rest.length)) m = { tier: sub.length === rest.length ? 7 : 8, pos: rangeOf(0, rest.length) };
@@ -2024,11 +2054,14 @@ function filterPalette(q, keepSel) {
   const cur = keepSel && pal.items[pal.sel] && key(pal.items[pal.sel]);   // 목록이 뒤에서 갱신돼도 고르던 항목은 유지
   pal.at = at; pal.items = res; pal.sel = cur ? Math.max(0, res.findIndex((x) => key(x) === cur)) : 0; drawPalette();
 }
-function palOpen(x) { closePalette(); x.h ? openHeading(x.f, x.h) : x.d ? palOpenDir(x.f) : openFile(x.f, undefined, pal.at || undefined); }
-// 폴더: 트리에서 누른 것과 같게 (갤러리 미리보기 탭 + 트리에서 펼쳐 선택). 위키에서는 파일 탭으로 넘어가지 않고 그 위키 페이지를 연다 (위키 밖 폴더는 갤러리만)
+function palOpen(x) { closePalette(); x.h ? openHeading(x.f, x.h) : x.d ? palOpenDir(x.f) : openFile(x.f, undefined, pal.at || undefined).then(focusEditor); }
+// 폴더: 파일 화면에서는 트리에서 누른 것과 같게 (갤러리 미리보기 탭 + 트리에서 펼쳐 선택). 다른 화면에서는 화면을 바꾸지 않는다 (위키는 그 페이지, 프로젝트는 그 트리 안이면 펼쳐 선택)
 function palOpenDir(f) {
-  if (state.view !== 'wiki') { dirGallery(f); revealInTree(f, true); return; }
-  const n = wiki.map.get(f); n ? openWikiNode(n) : dirGallery(f);
+  if (state.view === 'wiki' && wiki.map.get(f)) return openWikiNode(wiki.map.get(f));
+  dirGallery(f);
+  if (state.view === 'files') return revealInTree(f, true);
+  const base = treeBase();
+  if (state.view === 'projects' && base && f.startsWith(base + '/')) revealInTree(f, true, true);
 }
 // md 제목으로 이동: 편집/분할이면 그 줄로, 보기/스마트 편집이면 그려진 제목으로 스크롤
 async function openHeading(f, h) {
@@ -2045,7 +2078,8 @@ async function openHeading(f, h) {
   }, 0);
 }
 function drawPalette() {
-  $('#pal-list').replaceChildren(...pal.items.map(({ f, m, h, d }, i) => {
+  $('#pal-list').replaceChildren(...pal.items.map(({ f: path, m, h, d }, i) => {
+    const f = path.normalize('NFC');   // 일치 위치는 NFC 기준
     const b0 = f.lastIndexOf('/') + 1, hl = new Set(m.pos);
     const part = (s, off) => { // 일치한 글자를 하이라이트
       const span = document.createDocumentFragment(); let run = '', on = false;
@@ -2081,7 +2115,7 @@ $('#pal-input').oninput = (e) => {
 };
 $('#pal-input').onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;   // 한글 조합을 끝내는 Enter/화살표는 건너뛴다
-  if (e.key === 'Escape') closePalette();
+  if (e.key === 'Escape') { closePalette(); backFocus(); }
   else if (e.key === 'Tab') { e.preventDefault(); pickPalScope(nextScope(pal.scope, pal.dir, e.shiftKey)); }   // 전체 → 선택한 폴더 → 위키 → 프로젝트 … (Shift: 거꾸로)
   else if (e.key === 'ArrowDown' || (e.ctrlKey && e.key.toLowerCase() === 'n')) { e.preventDefault(); pal.sel = Math.min(pal.sel + 1, pal.items.length - 1); drawPalette(); }
   else if (e.key === 'ArrowUp' || (e.ctrlKey && e.key.toLowerCase() === 'p')) { e.preventDefault(); pal.sel = Math.max(pal.sel - 1, 0); drawPalette(); }
@@ -2244,6 +2278,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'o' && !e.altKey) { e.preventDefault(); openPicker(e.shiftKey ? 'dir' : 'file'); }   // ⌘/Ctrl+O: 파일 열기, +Shift: 폴더(워크스페이스) 전환
   else if ((e.code === 'BracketLeft' || e.code === 'BracketRight') && !e.shiftKey && !e.altKey) { e.preventDefault(); navStep(e.code === 'BracketLeft' ? -1 : 1); }   // ⌘[ 뒤로 / ⌘] 앞으로
   else if (k === 'b') { e.preventDefault(); document.body.classList.toggle('no-side'); store.set('noSide', document.body.classList.contains('no-side')); }
+  else if (k === 'w' && ['#palette', '#find', '#picker'].some((s) => $(s) && !$(s).hidden)) { e.preventDefault(); closePalette(); closeFind(); closePicker(); backFocus(); }
   else if (k === 'w' && cur()) { e.preventDefault(); closeTab(state.active); }
   else if (e.code === 'KeyN' && e.altKey) { e.preventDefault(); newMemo(); }
   else if (k === ',') { e.preventDefault(); $('#settings') && !$('#settings').hidden ? ($('#settings').hidden = true) : openSettings(); }
@@ -2837,13 +2872,13 @@ function buildFind() {
   g.oninput = () => { store.set('ffglob', g.value); updateScope(); clearTimeout(ff.timer); ff.timer = setTimeout(runFind, 300); };
   const keys = (e) => {
     if (e.isComposing || e.keyCode === 229) return;   // 한글 조합을 끝내는 Enter/화살표는 건너뛴다
-    if (e.key === 'Escape') closeFind();
+    if (e.key === 'Escape') { closeFind(); backFocus(); }
     else if (e.key === 'ArrowDown') { e.preventDefault(); selectHit(Math.min(ff.sel + 1, ff.items.length - 1)); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); selectHit(Math.max(ff.sel - 1, 0)); }
     else if (e.key === 'Enter') { e.preventDefault(); if (ff.sel >= 0) openHit(ff.sel); else { clearTimeout(ff.timer); runFind(); } }
   };
   q.onkeydown = g.onkeydown = keys;
-  panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.target !== q && e.target !== g) { e.preventDefault(); closeFind(); } });   // 결과 줄을 눌러 포커스가 입력창 밖에 있어도 Esc 로 닫힌다
+  panel.addEventListener('keydown', (e) => { if (e.key === 'Escape' && e.target !== q && e.target !== g) { e.preventDefault(); closeFind(); backFocus(); } });   // 결과 줄을 눌러 포커스가 입력창 밖에 있어도 Esc 로 닫힌다
   q.addEventListener('keydown', (e) => { if (e.key === 'Tab' && !e.isComposing) { e.preventDefault(); pickFindScope(nextScope(ff.scope, ff.dir, e.shiftKey)); } });
   document.addEventListener('mousedown', (e) => { if (!panel.hidden && !e.target.closest('#find') && !e.target.closest('#settings')) closeFind(); });
 }
@@ -2856,6 +2891,7 @@ function setFindScope(key, run = true) {
 }
 const pickFindScope = (key) => { store.set('ffScope', key); setFindScope(key); };
 function openFind() {
+  keepFocus();
   closePalette(); closePicker();
   buildFind();
   ff.dir = searchDir(); setFindScope(tabScope() || store.get('ffScope', store.get('ffInDir', false) ? '@dir' : ''), false);
@@ -2912,7 +2948,7 @@ function renderFind(r, ms) {
       const lead = h.text.length - h.text.trimStart().length; // 앞 공백 제거해서 보여줌
       const row = el('div', { className: 'ff-hit' }, el('span', { className: 'ln', textContent: h.line }),
         el('span', { className: 'tx' }, marked_(h.text.slice(lead), h.ranges, lead)));
-      row.dataset.i = idx; row.onclick = () => selectHit(idx); row.ondblclick = () => openHit(idx);
+      row.dataset.i = idx; row.onclick = () => { selectHit(idx); $('#ff-q').focus(); }; row.ondblclick = () => openHit(idx);
       frag.append(row);
     }
   }
@@ -3081,7 +3117,7 @@ function drawGit() {
   const box = $('#git-list'), repos = gitUi.repos;
   if (!repos.length) { box.replaceChildren(el('div', { className: 'git-empty', textContent: '이 작업 폴더 안에서 git repo 를 찾지 못했습니다.' })); return; }
   const keep = box.scrollTop, focusId = document.activeElement?.dataset?.repo;
-  box.replaceChildren(...repos.map(gitRepoView));
+  box.replaceChildren(...repos.map((r) => gitRepoView(r)));   // map 의 index 가 proj 로 들어가면 안 된다
   box.scrollTop = keep;
   if (focusId) box.querySelector(`textarea[data-repo="${CSS.escape(focusId)}"]`)?.focus();
 }
@@ -3118,7 +3154,7 @@ function gitRepoView(r, proj = false) {   // proj: 프로젝트 탭의 카드 (�
       cb.onclick = (e) => e.stopPropagation();
       cb.onchange = () => { if (cb.checked) off.delete(f.path); else off.add(f.path); drawRepos(); };
       const row = el('div', { className: 'gf s-' + k, title: `${GIT_LABEL[k]} — ${f.path}${f.from ? ` (← ${f.from})` : ''}\n클릭: 변경 내용 보기` },
-        cb, el('span', { className: 'gf-s', textContent: k }), el('span', { className: 'gf-n' }, el('bdi', { textContent: f.path })));
+        cb, el('span', { className: 'gf-s', textContent: k }), el('span', { className: 'gf-n' }, el('span', { textContent: f.path.replace(/\/$/, '').split('/').pop() }), dirOf(f.path.replace(/\/$/, '')) ? el('small', { textContent: dirOf(f.path.replace(/\/$/, '')) }) : ''));   // 파일명이 먼저: 길면 폴더 쪽이 잘린다
       row.onclick = () => showGitDiff(r, f);
       body.append(row);
     }
@@ -3147,13 +3183,13 @@ async function gitRun(r, what) {   // push | pull
   gitUi.busy.delete(key); await reloadRepos();
 }
 async function gitCommit(r, push) {
-  const key = r.abs, off = gitUi.off.get(key) || new Set(), files = r.files.filter((f) => !off.has(f.path)).map((f) => f.path), message = (gitUi.msg.get(key) || '').trim();
+  const key = r.abs, off = gitUi.off.get(key) || new Set(), picks = r.files.filter((f) => !off.has(f.path)), files = picks.map((f) => f.path), froms = picks.filter((f) => f.from && gitKind(f) === 'R').map((f) => f.from), message = (gitUi.msg.get(key) || '').trim();
   if (!files.length || !message) return;
   if (r.files.some((f) => gitKind(f) === 'U')) { if (!await uiConfirm('충돌 상태의 파일이 있습니다. 그래도 커밋할까요?')) return; }
   await flushAll();   // 편집 중인 내용이 먼저 디스크에 저장되도록
   gitUi.busy.add(key); gitUi.err.delete(key); drawRepos(); setStatus(`${r.name}: ${push ? '커밋 & 푸시' : '커밋'} 중…`);
   try {
-    const res = await api('POST', 'git/commit', {}, { repo: r.abs, files, message, push });
+    const res = await api('POST', 'git/commit', {}, { repo: r.abs, files, froms, message, push });
     gitUi.msg.delete(key); gitUi.off.delete(key); setStatus('');
     if (push && !res.pushed) { gitUi.err.set(key, '커밋은 완료, 푸시 실패:\n' + res.pushErr); setStatus(`${r.name}: 푸시 실패`, 'err'); }
     else toast(push ? `${r.name}: 커밋 & 푸시 완료` : `${r.name}: 커밋 완료`);
@@ -3173,14 +3209,14 @@ async function showGitDiff(r, f) {   // 본문 영역에 diff 탭으로 연다 (
   const p = `@diff/${r.abs}/${f.path}`; let t = tabOf(p);
   if (!t) {
     const rel = r.rel.startsWith('..') ? null : (r.rel ? r.rel + '/' : '') + f.path;   // 작업 폴더 기준 경로 (밖이면 null)
-    t = { path: p, kind: 'diff', content: '', orig: '', mtime: 0, mode: store.get('diffMode', 'unified'), repo: r.abs, repoName: r.name, file: f.path, rel, diff: null, gone: gitKind(f) === 'D' };
+    t = { path: p, kind: 'diff', content: '', orig: '', mtime: 0, mode: store.get('diffMode', 'unified'), repo: r.abs, repoName: r.name, file: f.path, from: gitKind(f) === 'R' ? f.from : '', rel, diff: null, gone: gitKind(f) === 'D' };
     state.tabs.push(t);
   }
   state.active = p; renderAll();
 }
 async function loadDiff(t) {
   if (t.loading) return; t.loading = true; t.stale = false;
-  try { t.diff = (await api('GET', 'git/diff', { repo: t.repo, file: t.file })).diff; t.err = ''; } catch (e) { t.err = e.message; t.diff = t.diff ?? ''; }
+  try { t.diff = (await api('GET', 'git/diff', { repo: t.repo, file: t.file, ...(t.from ? { from: t.from } : {}) })).diff; t.err = ''; } catch (e) { t.err = e.message; t.diff = t.diff ?? ''; }
   t.loading = false;
   if (state.tabs.includes(t) && state.active === t.path) { renderToolbar(); renderContent(); }
 }
@@ -4176,7 +4212,7 @@ function runView(t) {
   };
   const presets = Object.keys(m.presets || {});
   if (presets.length) {   // 프리셋을 고르면 그 값으로 폼을 채운다 (이후 개별 수정 가능)
-    const sel = el('select', { id: 'rp-@preset', onchange() { t.preset = this.value; t.vals = {}; t.dom = null; renderContent(); } }, el('option', { value: '', textContent: '(기본값)' }), ...presets.map((k) => el('option', { value: k, textContent: '@' + k + '  ' + Object.entries(m.presets[k]).map(([a, b]) => a + '=' + b).join(' ') })));
+    const sel = el('select', { id: 'rp-@preset', onchange() { for (const k of Object.keys({ ...m.presets[t.preset], ...m.presets[this.value] })) delete t.vals[k]; t.preset = this.value; t.dom = null; renderContent(); } }, el('option', { value: '', textContent: '(기본값)' }), ...presets.map((k) => el('option', { value: k, textContent: '@' + k + '  ' + Object.entries(m.presets[k]).map(([a, b]) => a + '=' + b).join(' ') })));
     sel.value = t.preset || '';
     form.append(el('label', { htmlFor: sel.id, textContent: '프리셋' }), sel);
   }
@@ -4333,7 +4369,7 @@ function dbLoginNotice({ name, url }) {
 function dbConnMenu(e, c) {   // 연결 우클릭 메뉴 (트리·검색 결과 공용)
   e.preventDefault();
   showMenu(e.clientX, e.clientY, [
-    ['새 SQL 콘솔', () => openSql(c)], ['연결 편집…', () => dbDialog(c)],
+    ['새 SQL 콘솔', () => openSql(c, '')], ['연결 편집…', () => dbDialog(c)],
     ['새로고침 (DB 에서 다시 가져오기)', () => dbRefresh(c.id)],
     ...(c.auth === 'external' ? [[c.loggedIn ? '다시 로그인 (저장된 토큰 삭제)' : '로그인 (브라우저)', async () => { try { await api('POST', 'db/logout', {}, { id: c.id }); await api('POST', 'db/test', {}, { conn: c }); toast(`${c.name}: 로그인됨`); } catch (er) { toast(er.message, 4000); } loadDb(); }]] : []),
     ...(dbUi.kinds[c.kind]?.pkg ? [[c.driver === 'missing' ? '드라이버 설치' : `드라이버 업데이트${c.driverVersion ? ` (현재 ${c.driverVersion})` : ''}`, async () => { try { toast('설치 중…'); const r = await api('POST', 'db/driver', {}, { kind: c.kind }); toast(`${dbUi.kinds[c.kind].pkg}${r.version ? '@' + r.version : ''} 설치됨${c.driver === 'missing' ? '' : ' · 앱을 다시 시작하면 적용'}`); loadDb(); } catch (er) { toast(er.message); } }]] : []),
@@ -4505,6 +4541,8 @@ function dbDialog(c) {
 }
 
 // SQL 콘솔 탭
+// 'with x as (…) delete …' 처럼 with 로 시작해도 쓰는 문장 (문자열·주석 안의 낱말은 빼고)
+const withWrites = (sql) => { const code = sql.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:[^']|'')*'|"(?:[^"]|"")*"/g, ' '); return /^\s*with\b/i.test(code) && /\b(insert|update|delete|merge)\b/i.test(code); };
 const READ_SQL = /^\s*(?:\/\*[\s\S]*?\*\/\s*|--[^\n]*\n\s*)*(select|with|show|describe|desc|explain|pragma|values|table|from)\b/i;
 const SQL_KW = ('SELECT FROM WHERE GROUP BY ORDER HAVING LIMIT OFFSET JOIN LEFT RIGHT INNER OUTER FULL CROSS ON AS AND OR NOT IN IS NULL LIKE ILIKE BETWEEN EXISTS CASE WHEN THEN ELSE END DISTINCT UNION ALL INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE VIEW INDEX DROP ALTER ADD COLUMN PRIMARY KEY FOREIGN REFERENCES DEFAULT WITH EXPLAIN DESCRIBE SHOW COUNT SUM AVG MIN MAX COALESCE CAST ASC DESC TRUE FALSE USING OVER PARTITION').split(' ');
 // ───────── SQL 콘솔 목록 (DB 패널 아래): 탭을 닫아도 SQL 과 함께 남아서 다시 열 수 있다. 목록에서 삭제해야 사라진다
@@ -4512,16 +4550,34 @@ var sqlCons, consReady = false;   // renderTabs 가 이 코드보다 먼저 불�
 const CONS_MAX = 200;
 const consList = () => (sqlCons ||= store.get('sqlConsoles', []));
 let consTimer = 0;
-const consSave = () => { clearTimeout(consTimer); consTimer = setTimeout(() => store.set('sqlConsoles', consList()), 300); };
+// 창을 여러 개 열 수 있다: 저장할 때 다시 읽어 이 창에서 바꾼 콘솔만 덮어쓴다 (통째로 쓰면 다른 창에서 쓴 SQL 이 사라진다)
+const consDirty = new Set(), consGone = new Set();
+const consMerge = () => {
+  const mine = consList().filter((x) => consDirty.has(x.path)), disk = store.get('sqlConsoles', []).filter((x) => !consGone.has(x.path));
+  sqlCons = [...mine.filter((m) => !disk.some((x) => x.path === m.path)), ...disk.map((x) => mine.find((m) => m.path === x.path) || x)];
+  store.set('sqlConsoles', sqlCons); consDirty.clear(); consGone.clear();
+};
+const consSave = () => { clearTimeout(consTimer); consTimer = setTimeout(consMerge, 300); };
+window.addEventListener('storage', (e) => {   // 다른 창에서 쓴 SQL 을 이 창의 열린 콘솔에도
+  if (e.key !== 'ss.sqlConsoles') return;
+  const disk = store.get('sqlConsoles', []);
+  sqlCons = disk.map((x) => (consDirty.has(x.path) && consList().find((m) => m.path === x.path)) || x);
+  for (const t of state.tabs) {
+    const x = t.kind === 'sql' && !consDirty.has(t.path) && disk.find((d) => d.path === t.path); if (!x || x.sql === t.sql) continue;
+    t.sql = x.sql; const ta = t.dom?.querySelector('textarea'); if (ta) { ta.value = x.sql; ta.dispatchEvent(new Event('ss:sync')); }
+  }
+  drawConsoles();
+});
 function consPut(t) {   // 열린 콘솔 탭 → 목록에 반영 (없으면 맨 위에 추가)
   const L = consList(); let e = L.find((x) => x.path === t.path);
   if (!e) { e = { path: t.path, connId: t.connId, n: t.n }; L.unshift(e); }
-  Object.assign(e, { sql: t.sql, meta: t.meta || null, saved: t.saved || null, at: Date.now() });
+  Object.assign(e, { sql: t.sql, meta: t.meta || null, saved: t.saved || null, at: Date.now() }); consDirty.add(t.path); consGone.delete(t.path);
   while (L.length > CONS_MAX) { const i = L.findLastIndex((x) => !tabOf(x.path)); if (i < 0) break; L.splice(i, 1); }   // 넘치면 오래된 닫힌 콘솔부터 정리
   consSave();
 }
 async function consRemove(paths) {
   for (const p of paths) if (tabOf(p) && !(await closeTab(p))) return;
+  for (const p of paths) { consGone.add(p); consDirty.delete(p); }
   sqlCons = consList().filter((x) => !paths.includes(x.path)); consSave(); drawConsoles();
 }
 function consOpen(e) {
@@ -4546,7 +4602,7 @@ function drawConsoles() {
         [isOpen ? '탭으로 이동' : '다시 열기', () => consOpen(e)],
         ...(isOpen ? [['탭 닫기 (목록에는 남김)', () => closeTab(e.path)]] : []),
         ['SQL 복사', () => copy(e.sql || '', 'SQL 복사됨')],
-        ['삭제', () => consRemove([e.path])],
+        ['삭제', async () => { if (!(e.sql || '').trim() || await uiConfirm('이 콘솔의 SQL 을 삭제할까요? (되돌릴 수 없음)\n\n' + e.sql.slice(0, 300), { ok: '삭제', danger: true })) consRemove([e.path]); }],
       ]);
     };
     return r;
@@ -4838,7 +4894,7 @@ function openSql(c, sql, run, meta, n) {   // n: 콘솔 번호를 지정해 다�
   if (run && t.run) t.run();
 }
 function sqlView(t) {
-  if (t.dom) return t.dom;
+  if (t.dom) { requestAnimationFrame(() => t.restoreScroll?.()); return t.dom; }
   const ta = el('textarea', { className: 'editor hlon', value: t.sql, spellcheck: false, placeholder: 'SELECT …   (⌘/Ctrl+Enter: 커서가 있는 문장 실행 — ; 로 구분 · 선택하면 선택한 부분만 · Ctrl+Space: 자동완성)' });
   const pre = el('pre', { className: 'hl', ariaHidden: 'true' });
   const paint = () => { pre.innerHTML = highlight('sql', ta.value) + '\n'; pre.scrollTop = ta.scrollTop; pre.scrollLeft = ta.scrollLeft; };
@@ -5060,7 +5116,7 @@ function sqlView(t) {
       if (!sql) return;
       setMark({ ...r, kind: 'run' });   // 확인 창이 뜨면 무엇을 실행할지 블록으로 보인다
       const l0 = lineOf(r.a), l1 = lineOf(r.b); where = l0 === l1 ? `${l0}행` : `${l0}–${l1}행`;
-      if (!t.readOnly && !READ_SQL.test(sql) && !await uiConfirm('데이터를 변경할 수 있는 쿼리입니다. 실행할까요?\n\n' + sql.slice(0, 300), { ok: '실행', danger: true })) { setMark(null); return; }
+      if (!t.readOnly && (!READ_SQL.test(sql) || withWrites(sql)) && !await uiConfirm('데이터를 변경할 수 있는 쿼리입니다. 실행할까요?\n\n' + sql.slice(0, 300), { ok: '실행', danger: true })) { setMark(null); return; }
       t.total = null;
     } else sql = t.lastSql;
     t.running = true; t.lastSql = sql; paintBtns(); st.className = 'st'; st.textContent = where ? `실행 중… (편집기 ${where})` : '실행 중…';
@@ -5100,19 +5156,19 @@ function sqlView(t) {
     const list = hist.querySelector('.hl-list'); if (!list) return;
     list.replaceChildren(...(items.length ? items.map((h) => {
       const row = el('div', { className: 'hi' + (h.ok ? '' : ' bad'), title: h.sql.slice(0, 1500) + (h.err ? '\n\n⚠ ' + h.err : '') }, el('div', { className: 'hs', textContent: h.sql.replace(/\s+/g, ' ').trim().slice(0, 200) }), el('div', { className: 'hm', textContent: `${h.ok ? '✓' : '✗'} ${new Date(h.t).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' })} · ${h.ms}ms${h.rows != null ? ' · ' + h.rows + '행' : ''}${h.src && h.src !== 'ui' ? ' · ' + h.src : ''}` }));
-      row.onclick = () => { ta.value = h.sql; ta.dispatchEvent(new Event('input')); closeHist(); ta.focus(); };
-      row.ondblclick = () => { closeHist(); t.run(); };
+      row.onclick = () => { closeHist(); insertQuery({ name: '기록 ' + new Date(h.t).toLocaleString([], { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }), sql: h.sql, conn: t.connName }); };   // 쓰던 SQL 은 두고 커서 자리에 넣는다
       return row;
     }) : [el('div', { className: 'hi', textContent: '기록이 없습니다' })]));
   };
   histBtn.onclick = (e) => {
     e.stopPropagation(); if (hist) return closeHist();
     const q = el('input', { type: 'text', placeholder: '검색…' }); q.oninput = () => loadHist(q.value.trim());
-    hist = el('div', { className: 'sq-hist' }, q, el('div', { className: 'hl-list' }), el('div', { className: 'hn', textContent: '클릭: 편집기에 넣기 · 더블클릭: 바로 실행 · 읽기 전용 연결에서 쓰기 쿼리는 실행되지 않습니다' }));
-    hist.onclick = (ev) => ev.stopPropagation(); box.append(hist); q.focus(); loadHist('');
+    hist = el('div', { className: 'sq-hist' }, q, el('div', { className: 'hl-list' }), el('div', { className: 'hn', textContent: '클릭: 커서 자리에 넣기 · Esc: 닫기 · 읽기 전용 연결에서 쓰기 쿼리는 실행되지 않습니다' }));
+    hist.onclick = (ev) => ev.stopPropagation(); hist.onkeydown = (ev) => { if (ev.key === 'Escape') { ev.preventDefault(); ev.stopPropagation(); closeHist(); ta.focus(); } }; box.append(hist); q.focus(); loadHist('');
   };
 
   ta.addEventListener('input', () => { t.sql = ta.value; consPut(t); paint(); mark = shiftMark(mark, prevVal, ta.value); prevVal = ta.value; if (!mark) clearTimeout(markTimer); curUpd(); if (document.activeElement === ta) acShow(false); });
+  ta.addEventListener('ss:sync', () => { paint(); mark = null; prevVal = ta.value; curUpd(); closeAc(); });
   ta.addEventListener('blur', () => setTimeout(closeAc, 120)); keepLeftOnMultiSel(ta);
   ta.addEventListener('click', closeAc);
   // 실행하면서 습관처럼 누른 Enter·타이핑이 SQL 을 바꾸지 않게: 실행 중과 실행 시작·끝 1초 동안 Enter 는 무시, 선택 영역을 덮어쓰는 입력도 무시 (선택해 실행하면 선택이 남아 있다)
@@ -5123,9 +5179,10 @@ function sqlView(t) {
     if ((t.running || Date.now() - ranAt < 1000) && !e.metaKey && !e.ctrlKey && !e.altKey && (e.key === 'Enter' || (ta.selectionStart !== ta.selectionEnd && (e.key.length === 1 || e.key === 'Backspace' || e.key === 'Delete' || e.key === 'Process' || e.isComposing)))) { e.preventDefault(); return; }
     if (e.ctrlKey && e.code === 'Space') { e.preventDefault(); acShow(true); return; }
     if (ac && !e.isComposing && e.keyCode !== 229) {
-      if (e.key === 'ArrowDown') { e.preventDefault(); return acMove(1); }
-      if (e.key === 'ArrowUp') { e.preventDefault(); return acMove(-1); }
-      if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return acApply(ac.items[ac.sel]); }
+      if (e.key === 'ArrowDown') { e.preventDefault(); ac.picked = true; return acMove(1); }
+      if (e.key === 'ArrowUp') { e.preventDefault(); ac.picked = true; return acMove(-1); }
+      if (e.key === 'Tab' || (e.key === 'Enter' && ac.picked)) { e.preventDefault(); return acApply(ac.items[ac.sel]); }   // 그냥 친 Enter 는 줄바꿈 (후보로 바뀌지 않게)
+      if (e.key === 'Enter' || /^(ArrowLeft|ArrowRight|Home|End|PageUp|PageDown)$/.test(e.key)) closeAc();
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); return closeAc(); }
     }
     if (e.key === 'Tab' && !e.shiftKey) { e.preventDefault(); document.execCommand('insertText', false, '  '); }
@@ -5150,6 +5207,9 @@ function sqlView(t) {
   bar.addEventListener('dblclick', (e) => { if (e.target.closest('button, select, input, a, .pg')) return; edwrap.style.height = ''; store.set('sqlEdH', 0); });
   if (t.res) show(t.res); else paintEdits();
   t.dom = box; paintBtns(); paint(); paintSaved();
+  const kept = new Map();   // 탭을 떼었다 붙이면 스크롤이 맨 위로 간다: 편집기·결과의 위치를 기억해 되돌린다
+  box.addEventListener('scroll', (e) => { if (box.isConnected) kept.set(e.target, [e.target.scrollTop, e.target.scrollLeft]); }, true);
+  t.restoreScroll = () => { for (const [n, [y, x]] of kept) if (box.contains(n)) { n.scrollTop = y; n.scrollLeft = x; } ta.focus({ preventScroll: true }); };
   setTimeout(() => ta.focus(), 0);
   return box;
 }
@@ -5371,6 +5431,7 @@ function wikiMenu(e, n, depth) {
     ['★ collection 에 넣기', null, '', favColMenu(favAbs, favColOf(favAbs))],
     ...(n.attach ? [] : [['하위 문서 추가', () => wikiNewPage(n.key)]]),
     ['새 폴더', () => wikiNewFolder(n.key)],
+    ...(depth ? [['이름 변경 / 이동', async () => { await flushAll(); await renameEntry(n.dir ? n.key : n.file); loadWiki(); }]] : []),
     ['파일 트리에서 보기', () => { setView('files', true); revealInTree(n.file || n.key, !n.file); }],
     ['경로 복사', () => copy(n.file ? state.root + '/' + n.file : abs, '전체 경로 복사됨')],
     ['-'],
@@ -5388,6 +5449,8 @@ async function designateWiki(abs, create) {
   closePicker();
   try {
     if (create) { await api('POST', 'create', { path: abs.slice(state.root.length + 1) }, { dir: true }); childrenCache.clear(); renderTree(); }
+    const outer = scopes.filter((x) => /위키|wiki/i.test(x.name)).flatMap((x) => x.dirs).find((d) => abs.startsWith(d + '/'));
+    if (outer) return toast('이미 위키 폴더 안에 있습니다: ' + outer.split('/').pop());
     let sc = scopes.find((x) => /위키|wiki/i.test(x.name)); if (!sc) scopes.push((sc = { name: '위키', dirs: [] }));
     if (!sc.dirs.includes(abs)) sc.dirs.push(abs);
     wikiOpen().add(abs === state.root ? '' : abs.slice(state.root.length + 1)); saveWikiOpen();
@@ -6896,10 +6959,16 @@ function smartEditor(t) {
     const no = doc._line() + leadOf(editIdx, v) + nls(cut ? body : head), back = cut ? 0 : v.slice(head.length).split('\n', 1)[0].length;
     commitEdit(); normalize(); goLine(no, Math.max(0, (src().split('\n')[no] || '').length - back));
   }
+  const cleaned = new Map();   // 변환한 HTML → 정화한 HTML. 줄을 옮길 때마다 전체를 다시 정화하면 큰 파일에서 느리다
+  function blockHtml(b) {
+    const raw = marked.parser([b.tok]); let html = cleaned.get(raw);
+    if (html === undefined) { if (cleaned.size > 5000) cleaned.clear(); cleaned.set(raw, (html = mdSanitize(raw))); }
+    return html;
+  }
   function blockEl(b, i) {
     const d = el('div', { className: 'sb' + (i === editIdx ? ' editing' : '') }); d.dataset.i = i;
     if (i === editIdx && !sub) { d.append(makeEditor(b.raw.replace(/\s+$/, ''))); return d; }
-    try { d.append(...renderMarkdown(t, mdSanitize(marked.parser([b.tok]))).childNodes); } catch { d.textContent = b.raw; }
+    try { d.append(...renderMarkdown(t, blockHtml(b)).childNodes); } catch { d.textContent = b.raw; }
     d.querySelectorAll('input[type=checkbox]').forEach((c, k) => { c.disabled = false; c.onchange = () => toggleTask(i, k); });
     const lns = paraLines(b) ? paraSplit(d, b) : null;
     if (b.type === 'list') listSplit(d, b);
@@ -7025,7 +7094,7 @@ function smartEditor(t) {
     }
     editIdx = i; lastIdx = i; render();
     const ta = doc.querySelector('.sb-ta'); ta.focus();
-    const p = where === 'end' ? ta.value.length : where === 'start' ? 0 : Math.min(where, ta.value.length); ta.setSelectionRange(p, p);
+    const p = opt.point ? caretAt(ta, opt.point) : where === 'end' ? ta.value.length : where === 'start' ? 0 : Math.min(where, ta.value.length); ta.setSelectionRange(p, p);
     ta.scrollIntoView({ block: 'nearest' });
     if (opt.virtual && opt.value?.trim()) live();   // 나눠서 새 줄로 옮긴 글은 아직 입력창에만 있다: 문서 내용에도 바로 넣는다
   }
@@ -7067,7 +7136,7 @@ function smartEditor(t) {
     for (let j = 0; j < blocks.length; j++) {
       const raw = blocks[j].raw, c = raw.replace(/\s+$/, '').split('\n').length;
       if (blocks[j].type !== 'space' && no >= line && no < line + c) {
-        if (paraLines(blocks[j])) return startEdit(j, where, no - line + 1, { virtual: true, value });
+        if (paraLines(blocks[j]) && !rowKind(blocks[j])) return startEdit(j, where, no - line + 1, { virtual: true, value });   // '글⏎---' 는 밑줄식 제목이 된다: 그 아래에는 새 문단
         const at = openBelow(j, { body: value }); if (value) changed(); return startEdit(at, 0);   // 문단이 아니면(구분선 등) 그 아랫줄에 새 문단
       }
       line += nls(raw);
@@ -7158,6 +7227,11 @@ function smartEditor(t) {
     const at = (p) => { r.setStart(node, p); r.setEnd(node, p + 1); const all = r.getClientRects(), b = all[all.length - 1] || r.getBoundingClientRect(); return { x: x0 + b.left, y: b.top + b.height / 2 }; };
     try { return fn(at, lh); } finally { m.remove(); }
   }
+  const caretAt = (ta, { x, dy }) => measure(ta, (at, lh) => {   // 누른 자리에 가장 가까운 글자 (x: 화면 좌표, dy: 누른 줄 위에서부터)
+    const n = ta.value.length, y = Math.max(at(0).y, Math.min(dy, at(n).y)); let best = n, bd = Infinity;
+    for (let q = 0; q <= n; q++) { const c = at(q), row = Math.abs(c.y - y) > lh / 2 ? Math.abs(c.y - y) * 1e4 : 0, d = row + Math.abs(c.x - x); if (d < bd) { bd = d; best = q; } }
+    return best;
+  });
   let goalX = null;   // ↑/↓ 를 이어서 누르는 동안 지키는 가로 위치 (짧은 줄·빈 줄을 지나도 원래 자리로)
   const caretRow = (ta) => measure(ta, (at, lh) => { const c = at(ta.selectionStart), a = at(0), z = at(ta.value.length); return { x: c.x, top: c.y - a.y < lh / 2, bottom: z.y - c.y < lh / 2 }; });
   function land(dir) { // 옮겨 간 입력창의 첫 줄(↓) / 마지막 줄(↑)에서 goalX 에 가장 가까운 자리에 커서
@@ -7409,8 +7483,23 @@ function smartEditor(t) {
     let k = li && (link || !e.altKey) ? +((ln?.dataset.k ? ln : li).dataset.k ?? -1) : -1;
     if (!li && sb.querySelector('.sb-ln')) { const ls = [...sb.querySelectorAll('.sb-ln')]; k = ln ? ls.indexOf(ln) : Math.max(0, ls.findIndex((x) => x.getBoundingClientRect().bottom >= e.clientY)); if (k < 0) k = ls.length - 1; }   // 문단: 누른 줄만
     if (!li && rowKind(blocks[+sb.dataset.i])) { const xs = [...sb.querySelectorAll('[data-k]')], x = ln || xs.find((x) => x.getBoundingClientRect().bottom >= e.clientY) || xs[xs.length - 1]; k = e.altKey || !x ? -1 : +x.dataset.k; }   // 표·코드: 누른 줄만 (Alt+클릭 = 통째로)
-    e.preventDefault(); startEdit(+sb.dataset.i, 'end', k);   // mousedown 을 막아 두면 편집 중이던 입력창이 먼저 blur 되며 화면이 바뀌는 일이 없다
+    e.preventDefault();   // mousedown 을 막아 두면 편집 중이던 입력창이 먼저 blur 되며 화면이 바뀌는 일이 없다
+    const hit = ln || li || sb, point = { x: e.clientX, dy: e.clientY - hit.getBoundingClientRect().top }, i = +sb.dataset.i;
+    pressOrDrag(e, () => startEdit(i, 'end', k, { point }));
   });
+  // 누르고 그대로 떼면 click(), 끌면 그려진 글을 선택한다 (편집 중이었으면 먼저 확정)
+  function pressOrDrag(down, click) {
+    const x0 = down.clientX, y0 = down.clientY; let anchor = null;
+    const caret = (x, y) => { if (document.caretPositionFromPoint) { const p = document.caretPositionFromPoint(x, y); return p && [p.offsetNode, p.offset]; } const r = document.caretRangeFromPoint?.(x, y); return r && [r.startContainer, r.startOffset]; };
+    const move = (e) => {
+      if (!(e.buttons & 1)) return up();
+      if (!anchor) { if (Math.hypot(e.clientX - x0, e.clientY - y0) < 5) return; if (editIdx >= 0) finish(); anchor = caret(x0, y0); if (!anchor) return; }
+      const to = caret(e.clientX, e.clientY); if (to && doc.contains(to[0])) getSelection().setBaseAndExtent(...anchor, ...to);
+    };
+    const off = () => { document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up); };
+    const up = () => { off(); if (!anchor) { getSelection().removeAllRanges(); click(); } };
+    document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+  }
   doc.addEventListener('click', (e) => { if (e.target.closest('a') && e.altKey) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   pane.addEventListener('dragover', (e) => { if ([...(e.dataTransfer?.types || [])].includes('Files')) e.preventDefault(); });
   pane.addEventListener('drop', (e) => { if (e.target.closest('textarea')) return; const fs = dropFiles(e); if (fs.length) { e.preventDefault(); attach(fs); } });
@@ -7452,8 +7541,8 @@ function revealDirInTree(abs) {
   if (document.body.classList.contains('no-side') || ['memo', 'git', 'projects', 'run', 'db', 'sql', 'wiki'].includes(state.view)) setView('files', true);
   state.selected = ''; renderTree().then(() => { $('#tree').scrollTop = 0; });
 }
-async function revealInTree(rel, isDir) { // 해당 항목까지 폴더를 펼치고 선택한 뒤 화면 가운데로 스크롤
-  if (document.body.classList.contains('no-side') || ['memo', 'git', 'projects', 'run', 'db', 'sql', 'wiki'].includes(state.view)) setView('files', true);
+async function revealInTree(rel, isDir, stay) {   // stay: 지금 화면의 트리에서 (프로젝트) // 해당 항목까지 폴더를 펼치고 선택한 뒤 화면 가운데로 스크롤
+  if (!stay && (document.body.classList.contains('no-side') || ['memo', 'git', 'projects', 'run', 'db', 'sql', 'wiki'].includes(state.view))) setView('files', true);
   const parts = rel ? rel.split('/') : []; let acc = '';
   for (let i = 0; i < parts.length - (isDir ? 0 : 1); i++) { acc = acc ? acc + '/' + parts[i] : parts[i]; state.expanded.add(acc); }
   state.selected = rel; persistTabs(); await renderTree();
@@ -7636,7 +7725,7 @@ function drawFavList() {
     x.onclick = async (e) => { e.stopPropagation(); favs = favs.filter((y) => y !== key); await saveFavs(); };
     const segs = f.split('/').filter(Boolean), inside = f.startsWith(state.root + '/');
     const row = el('div', { className: 'fav' + (f === state.root && !isFile ? ' cur' : ''), draggable: true, title: f + (inWiki ? '\n클릭: 위키에서 열기' : isFile ? '\n클릭: 파일 열기' : f === state.root ? '' : inside ? '\n클릭: 트리에서 이 폴더로 이동' : '\n클릭: 이 폴더를 워크스페이스로 열기') + '\n드래그: 순서 바꾸기 · collection 에 넣기\n우클릭: collection 으로 이동' },
-      el('span', { className: 'fn', textContent: (isFile ? '📄 ' : '') + (segs.at(-1) || '/') }), segs.length > 1 ? el('span', { className: 'fp', textContent: segs.at(-2) }) : '', x);   // 같은 이름이 여러 개여도 구분되도록 상위 폴더 이름을 흐리게 덧붙인다
+      el('span', { className: 'fn', textContent: (isFile ? '📄 ' : '') + ((inWiki && wikiFavNode(key)?.title) || segs.at(-1) || '/') }), segs.length > 1 ? el('span', { className: 'fp', textContent: segs.slice(favs.some((k) => k !== key && k.replace(/^f:/, '').split('/').slice(-2).join('/') === segs.slice(-2).join('/')) ? -3 : -2, -1).join('/') }) : '', x);   // 같은 이름이 여러 개여도 구분되도록 상위 폴더 이름을 흐리게 덧붙인다
     row.style.paddingLeft = 18 + depth * 14 + 'px';
     row.onclick = () => {
       if (inWiki) openWikiFav(wikiFavNode(key));
@@ -7787,6 +7876,7 @@ async function tryGallery(v) {
   try { const r = await api('GET', 'browse', { path: v.replace(/(.)\/+$/, '$1'), dot: '1' }); closePicker(); openGallery(r.path); return true; } catch { return false; }
 }
 async function openPicker(mode = 'dir', initial, pasted) {
+  keepFocus();
   if (mode === 'file' && pasted && initial != null && await tryGallery(initial)) return;
   closePalette(); if ($('#find') && !$('#find').hidden) closeFind();
   pk.mode = mode; $('#picker').hidden = false; const inp = $('#pk-input');
@@ -7878,7 +7968,7 @@ function drawPicker() {
 $('#pk-input').oninput = (e) => pkLoad(e.inputType === 'insertFromPaste');
 $('#pk-input').onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;   // 한글 조합을 끝내는 Enter/화살표는 건너뛴다
-  if (e.key === 'Escape') closePicker();
+  if (e.key === 'Escape') { closePicker(); backFocus(); }
   else if (e.key === 'ArrowDown') { e.preventDefault(); pk.sel = Math.min(pk.sel + 1, pk.items.length - 1); drawPicker(); }
   else if (e.key === 'ArrowUp') { e.preventDefault(); pk.sel = Math.max(pk.sel - 1, 0); drawPicker(); }
   else if (e.key === 'Enter') { e.preventDefault(); (e.metaKey || e.ctrlKey ? () => (pk.mode === 'dir' ? go(pk.dir) : (closePicker(), openGallery(pk.dir))) : pk.items[pk.sel]?.act)?.(); }   // 파일 열기에서 ⌘↵: 지금 폴더를 이미지 갤러리로
@@ -7894,7 +7984,7 @@ $('#root-name').onclick = () => openPicker('dir'); $('#root-name').style.cursor 
   document.addEventListener('keyup', (e) => {
     if (e.key !== 'Shift' || !clean) return;
     const now = Date.now();
-    if (now - last < 450) { last = 0; $('#palette').hidden ? openPalette() : closePalette(); } else last = now;
+    if (now - last < 450) { last = 0; if ($('#palette').hidden) openPalette(); else { closePalette(); backFocus(); } } else last = now;
   });
 })();
 
