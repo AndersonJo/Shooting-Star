@@ -4827,12 +4827,13 @@ function sqlView(t) {
     document.addEventListener('mousedown', me.out, true);
     inp.focus(); load();
   };
-  // 우클릭: 선택이 없을 때 브라우저가 단어를 잡아도 커서 자리로 되돌린다 (단어만 저장·실행되지 않게)
+  // 우클릭은 선택을 바꾸지 않는다: 잡아 둔 블록은 블록 옆 빈 곳을 눌러도 유지하고 (풀리면 문장 전체가 저장됐다), 선택이 없을 때 브라우저가 단어를 잡으면 커서 자리로 되돌린다
   let preSel = null;
   ta.addEventListener('mousedown', (e) => { if (e.button === 2 || (state.platform === 'darwin' && e.ctrlKey)) preSel = [ta.selectionStart, ta.selectionEnd]; });
   ta.addEventListener('contextmenu', (e) => {
     e.preventDefault(); e.stopPropagation(); closeAc(); closePick();
-    if (preSel && preSel[0] === preSel[1] && ta.selectionStart !== ta.selectionEnd) ta.setSelectionRange(ta.selectionStart, ta.selectionStart);
+    if (preSel && preSel[0] !== preSel[1]) ta.setSelectionRange(preSel[0], preSel[1]);
+    else if (preSel && ta.selectionStart !== ta.selectionEnd) ta.setSelectionRange(ta.selectionStart, ta.selectionStart);
     preSel = null; ta.focus();
     const has = ta.selectionEnd > ta.selectionStart, M = IS_MAC ? '⌘' : 'Ctrl+';
     showMenu(e.clientX, e.clientY, [
