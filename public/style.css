@@ -428,6 +428,7 @@ table.csv tr:hover td { background: var(--accent-bg); }
 #favs { border-bottom: 1px solid var(--bd); padding: 4px 0 6px; max-height: 30%; overflow: auto; }
 #recent { border-bottom: 1px solid var(--bd); padding: 4px 0 6px; max-height: 30%; overflow: auto; }
 #favs.folded, #recent.folded { padding-bottom: 4px; }
+#wiki-view > #favs { flex: none; }
 .side-head { display: flex; align-items: center; gap: 4px; padding: 2px 8px 3px 6px; font-size: 11px; letter-spacing: .3px; cursor: pointer; user-select: none; }
 .side-head .sh-caret { width: 10px; font-size: 9px; color: var(--fg2); text-align: center; }
 .side-head .sh-l { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1439,7 +1440,12 @@ button.wk-link:hover { background: none; text-decoration: underline; }
 #sidebar.projects > header, #sidebar.projects > #favs, #sidebar.projects > #recent, #sidebar.projects > #tree-bar, #sidebar.projects > #tree { display: none; }
 #proj-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 #proj-view[hidden] { display: none; }
-#proj-list { flex: 1; overflow: auto; padding-bottom: 8px; }
+#proj-list { flex: 0 1 auto; min-height: 60px; max-height: 50%; overflow: auto; padding-bottom: 8px; }
+#pj-split { flex: none; height: 5px; cursor: row-resize; border-top: 1px solid var(--bd); }
+#pj-split:hover { background: var(--accent-bg); }
+#pj-files { flex: 1; min-height: 160px; display: flex; flex-direction: column; }
+#pj-files[hidden], #pj-split[hidden] { display: none; }
+#pj-files .mv-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pj-search { display: flex; gap: 6px; padding: 8px 10px 0; }
 .pj-search button { flex: 1; padding: 4px 8px; border-radius: 6px; font-size: 12.5px; }
 #proj-q { margin: 8px 10px; padding: 5px 9px; background: var(--bg); color: var(--fg); border: 1px solid var(--bd); border-radius: 6px; font: 13px var(--sans); outline: 0; }

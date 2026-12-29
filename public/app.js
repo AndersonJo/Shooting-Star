@@ -254,7 +254,7 @@ function treeRow(p, e, depth, open, gm) {
 async function renderTree() {
   drawRecent();   // 최신 문서의 '열린 문서' 표시도 함께
   const seq = ++treeSeq;   // 연달아 호출되면 마지막 호출의 결과만 화면에 반영한다
-  const root = $('#tree'), pins = state.filter ? treePins() : null, rows = [], next = new Map();
+  const root = $('#tree'), base = treeBase(), pins = state.filter ? treePins() : null, rows = [], next = new Map();
   const dirtyPaths = new Set(state.tabs.filter(dirty).map((t) => t.path));
   async function walk(dir, depth) {
     let list = childrenCache.get(dir);
@@ -276,7 +276,7 @@ async function renderTree() {
       if (open) await walk(p, depth + 1);
     }
   }
-  await walk('', 0);
+  await walk(base, 0);
   if (seq !== treeSeq) return;
   treeRows = next;
   if (state.filter && state.filterDirs && !rows.length) rows.push(el('div', { className: 'tree-empty', textContent: '설정된 파일 형식이 있는 폴더가 없습니다' }));
@@ -334,13 +334,17 @@ $('#tree').addEventListener('keydown', (ev) => { // 키보드: ↑↓ 이동, �
   else if (ev.key === 'ArrowLeft' && isDir && state.expanded.has(p)) { ev.preventDefault(); toggleDir(p); }
   else if (ev.key === 'Enter' && row) { ev.preventDefault(); isDir ? toggleDir(p) : openFile(p); }
 });
-$('#btn-collapse').onclick = () => { state.expanded.clear(); persistTabs(); renderTree(); };
+$('#btn-collapse').onclick = () => {   // 프로젝트 탭에서는 보이는 프로젝트 안쪽만 접는다
+  const base = treeBase();
+  for (const p of state.expanded) if (!base || p.startsWith(base + '/')) state.expanded.delete(p);
+  persistTabs(); renderTree();
+};
 
 // ───────── 트리 이름 검색 (speed search) ─────────
 // 트리에서 글자를 치면, 선택한 위치(폴더면 그 폴더, 파일이면 그 파일이 있는 폴더) 안의 하위 전체에서 이름이 일치하는 곳을
 // 트리 위에 하이라이트한다 (그 안에 없으면 상위 폴더로 넓혀 찾는다). Enter/Shift+Enter · ↓/↑(Ctrl+N/P) 로 다음/이전 일치로 이동(접힌 폴더는 자동으로 펼침), ⌘/Ctrl+Enter 열기, Esc 닫기(고른 위치 유지).
 const ts = { on: false, scope: '', anchor: '', files: [], hits: [], map: new Map(), idx: -1 };
-const dirOfSel = () => { const s = state.selected || ''; if (!s || isMemo(s) || isExt(s) || isGal(s)) return ''; const row = [...document.querySelectorAll('#tree .row')].find((r) => r.dataset.path === s); return row?.dataset.dir ? s : dirOf(s); };
+const dirOfSel = () => { const s = state.selected || '', base = treeBase(); if (!s || isMemo(s) || isExt(s) || isGal(s) || (base && !s.startsWith(base + '/'))) return base; const row = [...document.querySelectorAll('#tree .row')].find((r) => r.dataset.path === s); return row?.dataset.dir ? s : dirOf(s); };
 // 검색의 '선택한 폴더': 트리에서 고른 곳, 고른 게 없으면 지금 보는 문서의 폴더 (위키 탭에서는 보는 문서가 먼저)
 const searchDir = () => {
   const a = state.active || '';
@@ -394,7 +398,7 @@ function runTreeSearch(q) {
   q = q.trim(); let hits = [], scope = ts.scope;
   if (q) {
     // 선택한 폴더 안에 일치가 없으면 상위 폴더로 한 단계씩 넓혀 찾는다 (끝은 작업 폴더 전체) — 깊은 폴더를 고른 채 다른 곳의 이름을 쳐도 찾는다
-    for (;;) { hits = tsHitsIn(q, scope); if (hits.length || !scope) break; scope = dirOf(scope); }
+    for (;;) { hits = tsHitsIn(q, scope); if (hits.length || scope === treeBase() || !scope) break; scope = dirOf(scope); }
     if (!hits.length) scope = ts.scope;
   }
   tsScopeLabel(scope, scope !== ts.scope);
@@ -1530,7 +1534,7 @@ window.addEventListener('blur', closeMenus);
 $('#tree').addEventListener('contextmenu', (ev) => {
   ev.preventDefault();
   const row = ev.target.closest('.row');
-  const p = row?.dataset.path ?? ''; const isDir = row ? !!row.dataset.dir : true;
+  const p = row?.dataset.path ?? treeBase(); const isDir = row ? !!row.dataset.dir : true;
   const baseDir = isDir ? p : dirOf(p);
   const FM = state.platform === 'darwin' ? 'Finder' : '파일 관리자';
   const items = [
@@ -1665,8 +1669,14 @@ async function deleteEntry(p, isDir) {
     return true;
   } catch (e) { toast(e.message); }
 }
-$('#btn-new-file').onclick = () => createEntry(state.selected && !tabOf(state.selected) && state.expanded.has(state.selected) ? state.selected : dirOf(state.selected || ''), false);
-$('#btn-new-dir').onclick = () => createEntry(state.selected && !tabOf(state.selected) && state.expanded.has(state.selected) ? state.selected : dirOf(state.selected || ''), true);   // 새 파일과 같은 규칙: 펼쳐 둔 폴더를 골랐으면 그 안에
+// 새 파일·폴더가 들어갈 곳: 펼쳐 놓은 폴더를 골랐으면 그 안, 아니면 고른 것의 폴더 (보이는 트리 밖이면 트리의 맨 위)
+const newEntryDir = () => {
+  const s = state.selected || '', base = treeBase();
+  if (base && !s.startsWith(base + '/')) return base;
+  return s && !tabOf(s) && state.expanded.has(s) ? s : dirOf(s);
+};
+$('#btn-new-file').onclick = () => createEntry(newEntryDir(), false);
+$('#btn-new-dir').onclick = () => createEntry(newEntryDir(), true);
 
 // ───────── 검색 범위 (위키 · 프로젝트 · 그 밖에 이름 붙인 폴더 묶음) ─────────
 // 서버의 search-scopes.json: [{ name, dirs: [절대 경로] }]. 빠른 열기(Shift×2)·내용 검색(⌘⇧F)의 범위 버튼으로 고르고,
@@ -1704,7 +1714,7 @@ let pjSel = '';
 function projScope(picked) {   // picked: 카드를 눌러 고른 것만
   if (state.view !== 'projects') return '';
   const path = state.tabs.find((t) => t.path === state.active)?.path || '';
-  const r = proj.list.find((x) => x.abs === pjSel) || (!picked && proj.list.filter((x) => projRel(x) && path.startsWith(projRel(x) + '/')).sort((a, b) => b.rel.length - a.rel.length)[0]);
+  const r = proj.list.find((x) => x.abs === pjSel) || (!picked && (proj.list.filter((x) => projRel(x) && path.startsWith(projRel(x) + '/')).sort((a, b) => b.rel.length - a.rel.length)[0] || treeProject()));
   return r && projRel(r) ? '@proj:' + projRel(r) : '';
 }
 const tabScope = () => wikiTabScope() || projScope();
@@ -3075,7 +3085,7 @@ function gitRepoView(r, proj = false) {   // proj: 프로젝트 탭의 카드 (�
   };
   if (proj) head.oncontextmenu = (e) => { e.preventDefault(); showMenu(e.clientX, e.clientY, projMenu(r)); };
   const wrap = el('div', { className: 'gr' + (n ? '' : ' clean') + (proj && pjSel === key ? ' sel' : '') }, head);
-  if (proj) wrap.addEventListener('click', (e) => { if (head.contains(e.target)) return; pjSel = key; for (const x of wrap.parentNode?.children || []) x.classList.toggle('sel', x === wrap); }, true);
+  if (proj) wrap.addEventListener('click', (e) => { if (head.contains(e.target)) return; pjSel = key; for (const x of wrap.parentNode?.children || []) x.classList.toggle('sel', x === wrap); syncProjTree(); }, true);
   if (!open) return wrap;
   const body = el('div', { className: 'gr-body' }); wrap.append(body);
   const busy = gitUi.busy.has(key), off = gitUi.off.get(key) || new Set(); gitUi.off.set(key, off);
@@ -3232,6 +3242,7 @@ async function loadProjectPaths() {   // 검색 범위(⭐ 내 프로젝트)와 
   try { const r = await api('GET', 'projects', { status: 0 }); if (!proj.loaded) proj.list = r.repos; } catch {}
 }
 function drawProjects() {
+  syncProjTree();
   const box = $('#proj-list'), q = proj.q.trim().toLowerCase();
   if (!proj.list.length) {
     const b = el('button', { textContent: '＋ 프로젝트 고르기' }); b.onclick = pickProjects;
@@ -3245,6 +3256,45 @@ function drawProjects() {
   box.scrollTop = keep;
   if (focusId) box.querySelector(`textarea[data-repo="${CSS.escape(focusId)}"]`)?.focus();
 }
+// ── 파일 섹션: 파일 탭의 트리(#tree · 필터 줄 · 이름 검색)를 그대로 옮겨 와서 고른 프로젝트 안만 보여 준다
+const canShow = (r) => !r.rel.startsWith('..') || (state.root + '/').startsWith(r.abs + '/');   // 트리에 보일 수 있는 프로젝트
+function treeProject() {   // 고른 것 → 마지막으로 골랐던 것 → 첫 번째
+  const list = proj.list.filter(canShow), last = store.get(wsKey('pjTree'), '');
+  return list.find((r) => r.abs === pjSel) || list.find((r) => r.abs === last) || list[0];
+}
+const treeBase = () => { if (state.view !== 'projects') return ''; const r = treeProject(); return r ? projRel(r) : ''; };
+let shownBase = '';
+function syncProjTree() {
+  const r = treeProject(); $('#pj-files').hidden = $('#pj-split').hidden = !r;
+  if (pjSel && r?.abs === pjSel) store.set(wsKey('pjTree'), pjSel);
+  if (!r) return;
+  $('#pj-files-name').textContent = r.name; $('#pj-files-name').title = r.abs;
+  const moved = shownBase !== treeBase(); shownBase = treeBase();
+  if (moved) endTreeSearch(false);
+  renderTree().then(() => { if (moved) $('#tree').scrollTop = 0; });
+}
+function placeTree(v) {   // 파일 탭 ↔ 프로젝트 탭
+  const box = $('#pj-files'), parts = [$('#tree-bar'), $('#tsearch'), $('#tree')];
+  if (v === 'projects') box.append(...parts);
+  else if (box.contains(parts[2])) { for (const x of parts) $('#sidebar').insertBefore(x, $('#memo-view')); }
+  else return;
+  endTreeSearch(false); shownBase = '';
+  if (v === 'projects') syncProjTree(); else renderTree();
+}
+$('#btn-pj-new-file').onclick = () => $('#btn-new-file').click();
+$('#btn-pj-new-dir').onclick = () => $('#btn-new-dir').click();
+$('#btn-pj-collapse').onclick = () => $('#btn-collapse').click();
+(() => {   // 카드 목록과 파일 섹션의 경계: 끌어서 높이 조절
+  const list = $('#proj-list'), set = (h) => { list.style.maxHeight = h ? h + 'px' : ''; };
+  set(store.get('pjListH', 0));
+  $('#pj-split').onmousedown = (e) => {
+    e.preventDefault();
+    const y0 = e.clientY, h0 = list.offsetHeight; let h = h0;
+    const move = (ev) => { h = Math.max(60, Math.min(h0 + ev.clientY - y0, $('#proj-view').offsetHeight - 260)); set(h); };
+    const up = () => { removeEventListener('mousemove', move); removeEventListener('mouseup', up); store.set('pjListH', h); };
+    addEventListener('mousemove', move); addEventListener('mouseup', up);
+  };
+})();
 // 프로젝트의 작업 폴더 기준 위치. 작업 폴더 자신이거나 그것을 품은 repo 면 '' (= 전체)
 const projRel = (r) => (r.rel.startsWith('..') ? '' : r.rel);
 const projRels = () => proj.list.map(projRel).filter(Boolean);
@@ -5101,7 +5151,7 @@ async function loadWiki() {
   wiki.roots = r.roots; wiki.map.clear(); wiki.byFile.clear(); wiki.parent.clear();
   const walk = (n, up) => { wiki.map.set(n.key, n); wiki.parent.set(n.key, up); if (n.file) wiki.byFile.set(n.file, n); n.children.forEach((c) => walk(c, n)); };
   wiki.roots.forEach((n) => { walk(n, null); if (!store.get(wsKey('wikiOpen'), null)) wikiOpen().add(n.key); });
-  drawWiki(); if (state.tabs.length) renderTabs(); drawWikiBar();
+  drawWiki(); if (state.view === 'wiki') drawFavList(); if (state.tabs.length) renderTabs(); drawWikiBar();
   const t = cur(); if (t?.kind === 'wikidir') renderContent();
 }
 const loadWikiSoon = () => { clearTimeout(wiki.timer); wiki.timer = setTimeout(loadWiki, 200); };
@@ -5299,7 +5349,10 @@ async function wikiCreate(body) {
 }
 function wikiMenu(e, n, depth) {
   const abs = n.key ? state.root + '/' + n.key : state.root;
+  const favAbs = n.dir ? (n.key ? favKey(n.key, true) : state.root) : favKey(n.file, false);
   showMenu(e.clientX, e.clientY, [
+    [favs.includes(favAbs) ? '즐겨찾기에서 제거' : '★ 즐겨찾기에 추가', () => toggleFavDir(favAbs)],
+    ['★ collection 에 넣기', null, '', favColMenu(favAbs, favColOf(favAbs))],
     ...(n.attach ? [] : [['하위 문서 추가', () => wikiNewPage(n.key)]]),
     ['새 폴더', () => wikiNewFolder(n.key)],
     ['파일 트리에서 보기', () => { setView('files', true); revealInTree(n.file || n.key, !n.file); }],
@@ -5343,6 +5396,8 @@ function setView(v, forceShow) {
   $('#sidebar').classList.toggle('git', v === 'git');
   $('#sidebar').classList.toggle('projects', v === 'projects');
   $('#proj-view').hidden = v !== 'projects';
+  placeTree(v);
+  placeFavs(v);
   if (v === 'projects') { $('#git-list').replaceChildren(); if (proj.loaded) drawProjects(); loadProjects(true); }
   $('#sidebar').classList.toggle('run', v === 'run');
   $('#sidebar').classList.toggle('db', v === 'db');
@@ -7517,6 +7572,24 @@ async function favDeleteCol(c) {
 }
 // 사이드바 상단의 즐겨찾기 목록 (접기/펼치기 · 드래그로 순서 바꾸기/collection 에 넣기 · ⇅ 로 기본 순서 · ＋ 로 collection 만들기)
 const favDrag = { key: null, col: null };
+// 위키 탭의 즐겨찾기: 같은 목록(#favs)을 옮겨 와서 위키에 있는 것만 보여 주고, 누르면 위키 안에서 이동한다
+function wikiFavNode(key) {
+  const isFile = favIsFile(key), abs = isFile ? key.slice(2) : key;
+  if (!insideRoot(abs)) return null;
+  const rel = abs === state.root ? '' : abs.slice(state.root.length + 1);
+  return (isFile ? wiki.byFile.get(rel) : wiki.map.get(rel)) || null;
+}
+function placeFavs(v) {   // 파일 탭 ↔ 위키 탭
+  const box = $('#favs');
+  if (v === 'wiki') $('#wiki-view').insertBefore(box, $('#wksearch'));
+  else if (box.parentNode !== $('#sidebar')) $('#sidebar').insertBefore(box, $('#recent'));
+  drawFavList();
+}
+function openWikiFav(n) {
+  wikiTrail(n).forEach((p) => wikiOpen().add(p.key));
+  openWikiNode(n); saveWikiOpen();
+  $('#wiki-tree .row.sel')?.scrollIntoView({ block: 'nearest' });
+}
 function drawFavList() {
   const box = $('#favs');
   const sortBtn = el('button', { className: 'sh-btn', textContent: '⇅', title: '기본 순서로 다시 정렬 (폴더 → 파일, 이름순)' });
@@ -7525,13 +7598,14 @@ function drawFavList() {
     if (!favs.length || !await uiConfirm('즐겨찾기를 기본 순서(폴더 먼저 → 파일, 각각 이름순)로 다시 정렬할까요?\n직접 옮겨 둔 순서는 사라집니다. (collection 은 그대로)')) return;
     favs = favDefaultOrder(favs); await saveFavs(); toast('즐겨찾기를 다시 정렬했습니다');
   };
+  const inWiki = state.view === 'wiki', shown = inWiki ? favs.filter(wikiFavNode) : favs;
   const addBtn = el('button', { className: 'sh-btn', textContent: '＋', title: '새 collection (즐겨찾기 묶음) 만들기' });
   addBtn.onclick = (e) => { e.stopPropagation(); store.set('fold:favs', true); favNewCol(); };
-  const head = panelHead('favs', 'fav-head', '★ 즐겨찾기' + (favs.length ? ` (${favs.length})` : ''), [addBtn, ...(favs.length > 1 ? [sortBtn] : [])], drawFavList);
+  const head = panelHead('favs', 'fav-head', '★ 즐겨찾기' + (shown.length ? ` (${shown.length})` : ''), [addBtn, ...(shown.length > 1 ? [sortBtn] : [])], drawFavList);
   if (!foldOpen('favs')) { box.classList.add('folded'); box.replaceChildren(head); return; }
   box.classList.remove('folded');
-  if (!favs.length && !favCols.cols.length) {
-    box.replaceChildren(head, el('div', { className: 'fav-empty', textContent: '위의 ☆ 로 현재 폴더 추가 · 파일/폴더 우클릭으로도 추가' }));
+  if (!shown.length && !favCols.cols.length) {
+    box.replaceChildren(head, el('div', { className: 'fav-empty', textContent: inWiki ? '위키 문서 우클릭 → 즐겨찾기에 추가' : '위의 ☆ 로 현재 폴더 추가 · 파일/폴더 우클릭으로도 추가' }));
     return;
   }
   const clearMarks = () => box.querySelectorAll('.drop-before,.drop-after,.drop-into').forEach((r) => r.classList.remove('drop-before', 'drop-after', 'drop-into'));
@@ -7545,11 +7619,12 @@ function drawFavList() {
     const x = el('span', { className: 'fx', textContent: '✕', title: '즐겨찾기에서 제거' });
     x.onclick = async (e) => { e.stopPropagation(); favs = favs.filter((y) => y !== key); await saveFavs(); };
     const segs = f.split('/').filter(Boolean), inside = f.startsWith(state.root + '/');
-    const row = el('div', { className: 'fav' + (f === state.root && !isFile ? ' cur' : ''), draggable: true, title: f + (isFile ? '\n클릭: 파일 열기' : f === state.root ? '' : inside ? '\n클릭: 트리에서 이 폴더로 이동' : '\n클릭: 이 폴더를 워크스페이스로 열기') + '\n드래그: 순서 바꾸기 · collection 에 넣기\n우클릭: collection 으로 이동' },
+    const row = el('div', { className: 'fav' + (f === state.root && !isFile ? ' cur' : ''), draggable: true, title: f + (inWiki ? '\n클릭: 위키에서 열기' : isFile ? '\n클릭: 파일 열기' : f === state.root ? '' : inside ? '\n클릭: 트리에서 이 폴더로 이동' : '\n클릭: 이 폴더를 워크스페이스로 열기') + '\n드래그: 순서 바꾸기 · collection 에 넣기\n우클릭: collection 으로 이동' },
       el('span', { className: 'fn', textContent: (isFile ? '📄 ' : '') + (segs.at(-1) || '/') }), segs.length > 1 ? el('span', { className: 'fp', textContent: segs.at(-2) }) : '', x);   // 같은 이름이 여러 개여도 구분되도록 상위 폴더 이름을 흐리게 덧붙인다
     row.style.paddingLeft = 18 + depth * 14 + 'px';
     row.onclick = () => {
-      if (isFile) openExternal(f);   // 파일: 바로 열기 (워크스페이스 안이면 일반 탭)
+      if (inWiki) openWikiFav(wikiFavNode(key));
+      else if (isFile) openExternal(f);   // 파일: 바로 열기 (워크스페이스 안이면 일반 탭)
       else if (f === state.root) revealInTree('', true);   // 현재 폴더면 트리 맨 위로
       else if (f.startsWith(state.root + '/')) revealInTree(f.slice(state.root.length + 1), true);   // 현재 폴더 안이면 트리에서 바로 그 폴더로 이동 (펼치고 선택)
       else go(f);   // 밖이면 그 폴더를 워크스페이스로 연다
@@ -7587,10 +7662,11 @@ function drawFavList() {
     };
     return row;
   };
-  const itemsOf = (id) => favs.filter((k) => favColOf(k) === id);
+  const itemsOf = (id) => shown.filter((k) => favColOf(k) === id);
+  const countIn = (list, c) => { const ids = [c.id, ...favColKids(c.id).map((s) => s.id)]; return list.filter((k) => ids.includes(favColOf(k))).length; };
   const colRow = (c, depth) => {
     const open = store.get('fold:favcol:' + c.id, true), kids = favColKids(c.id);
-    const n = favs.filter((k) => { const v = favColOf(k); return v === c.id || kids.some((s) => s.id === v); }).length;
+    const n = countIn(shown, c);
     const row = el('div', { className: 'fav col', draggable: true, title: `collection: ${favColLabel(c)}\n클릭: 접기/펼치기 · 우클릭: 메뉴\n즐겨찾기를 여기로 끌어다 놓으면 이 안에 들어갑니다` },
       el('span', { className: 'fc', textContent: open ? '▾' : '▸' }), el('span', { className: 'fn', textContent: c.name }), el('span', { className: 'fp', textContent: String(n) }));
     row.style.paddingLeft = 6 + depth * 14 + 'px';
@@ -7629,6 +7705,7 @@ function drawFavList() {
   // 그리는 순서: collection 들(하위 collection → 그 안의 항목) → 어디에도 안 든 항목
   const rows = [];
   const addCol = (c, depth) => {
+    if (inWiki && !countIn(shown, c) && countIn(favs, c)) return;   // 위키 밖의 것만 든 collection 은 숨긴다
     rows.push(colRow(c, depth));
     if (!store.get('fold:favcol:' + c.id, true)) return;
     for (const s of favColKids(c.id)) addCol(s, depth + 1);

@@ -71,6 +71,10 @@
     <div class="pj-search"><button id="btn-proj-files" title="담은 프로젝트 전체에서 파일 검색">파일 검색</button><button id="btn-proj-find" title="담은 프로젝트 전체에서 내용 검색">내용 검색</button></div>
     <input id="proj-q" placeholder="프로젝트·브랜치·바뀐 파일 거르기" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
     <div id="proj-list"></div>
+    <div id="pj-split" title="끌어서 높이 조절" hidden></div>
+    <div id="pj-files" hidden>
+      <div class="mv-head"><span>파일 · <b id="pj-files-name"></b></span><button id="btn-pj-new-file" title="새 파일">＋</button><button id="btn-pj-new-dir" title="새 폴더">▢</button><button id="btn-pj-collapse" title="모두 접기">⊟</button></div>
+    </div>
   </div>
   <div id="git-view" hidden>
     <div class="mv-head"><span>Git</span><button id="btn-git-refresh" title="새로고침">⟳</button></div>
