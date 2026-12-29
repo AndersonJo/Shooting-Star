@@ -341,6 +341,12 @@ $('#btn-collapse').onclick = () => { state.expanded.clear(); persistTabs(); rend
 // 트리 위에 하이라이트한다 (그 안에 없으면 상위 폴더로 넓혀 찾는다). Enter/Shift+Enter · ↓/↑(Ctrl+N/P) 로 다음/이전 일치로 이동(접힌 폴더는 자동으로 펼침), ⌘/Ctrl+Enter 열기, Esc 닫기(고른 위치 유지).
 const ts = { on: false, scope: '', anchor: '', files: [], hits: [], map: new Map(), idx: -1 };
 const dirOfSel = () => { const s = state.selected || ''; if (!s || isMemo(s) || isExt(s) || isGal(s)) return ''; const row = [...document.querySelectorAll('#tree .row')].find((r) => r.dataset.path === s); return row?.dataset.dir ? s : dirOf(s); };
+// 검색의 '선택한 폴더': 트리에서 고른 곳, 고른 게 없으면 지금 보는 문서의 폴더 (위키 탭에서는 보는 문서가 먼저)
+const searchDir = () => {
+  const a = state.active || '';
+  const doc = !a || isMemo(a) || isExt(a) || isDrop(a) || isGal(a) ? '' : a.startsWith('@wiki/') ? a.slice(6) : a.startsWith('@') ? '' : dirOf(a);
+  return state.view === 'wiki' ? doc || dirOfSel() : dirOfSel() || doc;
+};
 const treeCmp = (a, b) => {   // 트리에 보이는 순서 (같은 폴더 안에서는 폴더가 먼저)
   const x = a.split('/'), y = b.split('/');
   for (let i = 0; i < Math.min(x.length, y.length); i++) {
@@ -1714,7 +1720,7 @@ const pal = { files: null, fset: new Set(), dset: new Set(), trees: [], at: null
 function openPalette() {
   closePicker(); if ($('#find') && !$('#find').hidden) closeFind();   // 떠 있는 패널은 하나만 (겹치면 뒤의 것이 키를 받는다)
   $('#palette').hidden = false; const inp = $('#pal-input'); inp.value = ''; inp.focus();
-  pal.dir = dirOfSel(); setPalHeads(pal.withHeads, true); setPalScope(wikiTabScope() || store.get('palScope', store.get('palInDir', false) ? '@dir' : ''));
+  pal.dir = searchDir(); setPalHeads(pal.withHeads, true); setPalScope(wikiTabScope() || store.get('palScope', store.get('palInDir', false) ? '@dir' : ''));
   loadPalFiles();
 }
 // 받아 둔 파일 목록으로 바로 보여 주고, 서버 인덱스가 바뀌었을 때만 뒤에서 다시 받는다 (감시 불가면 항상: /api/files 가 재스캔을 일으킴)
@@ -2813,7 +2819,7 @@ const pickFindScope = (key) => { store.set('ffScope', key); setFindScope(key); }
 function openFind() {
   closePalette(); closePicker();
   buildFind();
-  ff.dir = dirOfSel(); setFindScope(wikiTabScope() || store.get('ffScope', store.get('ffInDir', false) ? '@dir' : ''), false);
+  ff.dir = searchDir(); setFindScope(wikiTabScope() || store.get('ffScope', store.get('ffInDir', false) ? '@dir' : ''), false);
   const ta = edTa(); let sel = '';
   if (ta && ta.selectionEnd > ta.selectionStart) sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
   else sel = String(getSelection());
