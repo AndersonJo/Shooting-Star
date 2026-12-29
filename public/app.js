@@ -5080,6 +5080,7 @@ function drawWiki() {
     arrow.onclick = (e) => { e.stopPropagation(); if (!n.children.length) return openWikiNode(n); wikiOpen().has(n.key) ? wikiOpen().delete(n.key) : wikiOpen().add(n.key); saveWikiOpen(); drawWiki(); };
     add.onclick = (e) => { e.stopPropagation(); wikiNewPage(n.key); };
     row.onclick = () => openWikiNode(n);
+    row.dataset.key = n.key;
     row.oncontextmenu = (e) => { e.preventDefault(); wikiMenu(e, n, depth); };
     rows.push(row);
     if (open) n.children.forEach((c) => walk(c, depth + 1));
@@ -5090,7 +5091,56 @@ function drawWiki() {
     rows.push(el('div', { className: 'wk-empty' }, el('p', { textContent: '이 작업 폴더에 위키로 지정한 폴더가 없습니다.' }), pick, el('p', { textContent: '파일 트리에서 폴더 우클릭 → 📚 위키 로도 지정할 수 있습니다.' })));
   }
   const scroll = box.scrollTop; box.replaceChildren(...rows); box.scrollTop = scroll;
+  paintWikiHits();
 }
+// ───────── 위키 트리 이름 검색: 그냥 치면 제목·파일 이름에서 찾는다 (얕은 곳부터). Enter/↓↑ 다음·이전, ⌘/Ctrl+Enter 열기, Esc 닫기 ─────────
+const wks = { on: false, hits: [], idx: -1 };
+function wkRun(q) {
+  q = q.trim().toLowerCase().normalize(); const hits = [];
+  const walk = (n, depth) => { if (depth && q && [n.title, wikiName(n) || n.key.split('/').pop()].some((s) => s.toLowerCase().normalize().includes(q))) hits.push({ n, depth }); n.children.forEach((c) => walk(c, depth + 1)); };
+  wiki.roots.forEach((n) => walk(n, 0));
+  wks.hits = hits.sort((a, b) => a.depth - b.depth).map((h) => h.n);   // 같은 깊이는 트리 순서 그대로
+  wkGo(0);
+}
+function wkGo(i) {
+  const n = wks.hits.length, inp = $('#wk-input');
+  inp.classList.toggle('none', !n && !!inp.value.trim());
+  wks.idx = n ? (i + n) % n : -1;
+  $('#wksearch .ts-count').textContent = n ? `${wks.idx + 1}/${n}` : inp.value.trim() ? '일치 없음' : '';
+  if (n) { wikiTrail(wks.hits[wks.idx]).forEach((p) => wikiOpen().add(p.key)); saveWikiOpen(); }
+  drawWiki();
+  $('#wiki-tree .row.cur')?.scrollIntoView({ block: 'nearest' });
+}
+function paintWikiHits() {
+  if (!wks.on) return;
+  const keys = new Set(wks.hits.map((n) => n.key)), now = wks.hits[wks.idx]?.key;
+  for (const r of document.querySelectorAll('#wiki-tree .row')) if (keys.has(r.dataset.key)) { r.classList.add('hit'); r.classList.toggle('cur', r.dataset.key === now); }
+}
+function wkEnd() {
+  if (!wks.on) return; wks.on = false; wks.hits = []; $('#wksearch').hidden = true; drawWiki();
+}
+// 위키 탭에서 입력칸이 아닌 곳(트리·왼쪽 아이콘·본문 보기)에 글자를 치면 검색 시작
+document.addEventListener('keydown', (e) => {
+  if (state.view !== 'wiki' || wks.on || document.body.classList.contains('no-side') || e.defaultPrevented) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || !((e.key.length === 1 && e.key !== ' ') || e.key === 'Process')) return;
+  if (e.target !== document.body && !e.target.closest?.('#wiki-view, #activity')) return;
+  if (e.target.closest?.('input, textarea, [contenteditable="true"]') || ['#palette', '#picker', '#find', '#settings'].some((s) => $(s) && !$(s).hidden)) return;
+  const inp = $('#wk-input'); wks.on = true; $('#wksearch').hidden = false; inp.value = ''; inp.focus();
+  if (e.key.length === 1) { e.preventDefault(); inp.value = e.key; }   // 한글은 입력창으로 포커스가 옮겨진 뒤 IME 가 이어서 입력한다
+  wkRun(inp.value);
+});
+$('#wk-input').oninput = (e) => wkRun(e.target.value);
+$('#wk-input').onblur = () => wkEnd();
+$('#wk-input').onkeydown = (e) => {
+  e.stopPropagation();
+  if (e.isComposing || e.keyCode === 229) return;
+  if (e.key === 'Escape') { e.preventDefault(); wkEnd(); $('#wiki-tree').focus(); }
+  else if (e.key === 'ArrowDown' || (e.ctrlKey && e.code === 'KeyN')) { e.preventDefault(); wkGo(wks.idx + 1); }
+  else if (e.key === 'ArrowUp' || (e.ctrlKey && e.code === 'KeyP')) { e.preventDefault(); wkGo(wks.idx - 1); }
+  else if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); const n = wks.hits[wks.idx]; wkEnd(); if (n) openWikiNode(n); }
+  else if (e.key === 'Enter') { e.preventDefault(); wkGo(wks.idx + (e.shiftKey ? -1 : 1)); }
+  else if (e.key === 'Backspace' && !e.target.value) { e.preventDefault(); wkEnd(); $('#wiki-tree').focus(); }
+};
 // 보는 문서가 바뀌면 위키 트리에서도 그 위치를 펼쳐 표시한다
 function markWiki() {
   const n = wikiNodeOf(cur()), key = n ? n.key : undefined;
