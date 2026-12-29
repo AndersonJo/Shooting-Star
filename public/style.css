@@ -479,7 +479,7 @@ table.csv tr:hover td { background: var(--accent-bg); }
 .ed pre.hl.wrap, .ed pre.fm.wrap, .ed textarea.editor.wrap, .ed .ln pre.wrap { white-space: pre-wrap; word-break: break-word; }
 .ed { background: var(--bg); }
 .ed pre.hl { pointer-events: none; color: var(--fg); background: transparent; }
-.ed pre.fm::-webkit-scrollbar-thumb, .ed pre.hl::-webkit-scrollbar-thumb, .ed .ln pre::-webkit-scrollbar-thumb { background: transparent; border-color: transparent; }
+.ed pre.fm::-webkit-scrollbar-thumb, .ed pre.hl::-webkit-scrollbar-thumb, .ed pre.mk::-webkit-scrollbar-thumb, .ed .ln pre::-webkit-scrollbar-thumb { background: transparent; border-color: transparent; }
 .ed textarea.editor { background: transparent; z-index: 1; }
 .ed textarea.editor.hlon { color: transparent; caret-color: var(--fg); }
 .ed textarea.editor.hlon::selection { background: var(--sel-a); color: transparent; }
@@ -1207,7 +1207,8 @@ body.row-resizing, body.row-resizing * { cursor: row-resize !important; user-sel
 .sq-bar .st { color: var(--fg2); font-family: var(--mono); }
 .sq-bar .st.err { color: var(--err); } .sq-bar .st.ok { color: var(--ok); }
 /* SQL 문장 블록: 커서가 있는 문장(옅게) · 실행 중(펄스) · 성공/오류 (글자 뒤 레이어, 줄 전체) */
-.ed pre.mk { pointer-events: none; color: transparent; background: transparent; overflow: hidden; }
+/* overflow 는 글자 층과 같게 scroll (스크롤바 자리가 같아야 스크롤 끝에서 블록이 밀리지 않는다). 스크롤바는 아래에서 투명하게 */
+.ed pre.mk { pointer-events: none; color: transparent; background: transparent; }
 .ed pre.mk mark { background: transparent; color: transparent; border-radius: 2px; }
 .ed pre.mk .blk { display: block; width: max-content; min-width: 100%; margin-left: -10px; padding-left: 8px; border-left: 2px solid transparent; border-radius: 0 3px 3px 0; }
 .ed pre.mk .blk.cur { background: color-mix(in srgb, var(--accent) 5%, transparent); border-left-color: color-mix(in srgb, var(--accent) 40%, transparent); }
