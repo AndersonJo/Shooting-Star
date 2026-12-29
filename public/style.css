@@ -1459,3 +1459,5 @@ button.wk-link:hover { background: none; text-decoration: underline; }
 .ff-pv.ff-md { font: inherit; padding: 0; }
 .ff-md .md { padding: 16px 20px 40px; }
 .ff-md .md > .cur { background: var(--bar); border-radius: 4px; }
+.side-q { margin: 4px 8px; background: var(--bg); color: var(--fg); border: 1px solid var(--accent); border-radius: 4px; padding: 3px 8px; font: 13px var(--sans); outline: 0; }
+.side-q[hidden] { display: none; }

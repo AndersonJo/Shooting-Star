@@ -5119,6 +5119,38 @@ function paintWikiHits() {
 function wkEnd() {
   if (!wks.on) return; wks.on = false; wks.hits = []; $('#wksearch').hidden = true; drawWiki();
 }
+// ───────── 왼쪽 탭 어디서든 그냥 치면 검색 (위키는 아래 따로) ─────────
+// 입력칸이 아닌 곳(목록·왼쪽 아이콘·보기 화면)에서 친 글자를 그 탭의 검색창으로. item: Enter 로 고를 첫 항목
+const SIDE_Q = {
+  db: { inp: '#db-q', view: '#db-view' }, sql: { inp: '#dbq-q', view: '#sql-view' },
+  memo: { inp: '#memo-q', view: '#memo-view', item: '#memo-list .memo' }, projects: { inp: '#proj-q', view: '#proj-view', item: '#proj-list .gr-head' },
+  git: { inp: '#git-q', view: '#git-view', list: '#git-list', rows: '.gr', item: '.gr-head' }, run: { inp: '#run-q', view: '#run-view', list: '#run-list', rows: '.rn, .rh', item: '.rn, .rh' },
+};
+const typedKey = (e) => !e.metaKey && !e.ctrlKey && !e.altKey && ((e.key.length === 1 && e.key !== ' ') || e.key === 'Process');   // 한글(IME)은 'Process'
+const panelOpen = () => ['#palette', '#picker', '#find', '#settings'].some((s) => $(s) && !$(s).hidden);
+document.addEventListener('keydown', (e) => {
+  const q = SIDE_Q[state.view], files = state.view === 'files';
+  if ((!q && !files) || e.defaultPrevented || !typedKey(e) || document.body.classList.contains('no-side') || panelOpen()) return;
+  if (e.target !== document.body && !e.target.closest?.('#activity, ' + (files ? '#sidebar' : q.view))) return;
+  if (e.target.closest?.('input, textarea, select, [contenteditable="true"], #tree')) return;   // #tree 는 자기 검색이 있다
+  if (files) { $('#tree').focus({ preventScroll: true }); startTreeSearch(e); return; }
+  const inp = $(q.inp); inp.hidden = false; inp.value = ''; inp.focus();
+  if (e.key.length === 1) { e.preventDefault(); inp.value = e.key; }   // 한글은 입력창으로 포커스가 옮겨진 뒤 IME 가 이어서 입력한다
+  inp.dispatchEvent(new Event('input'));
+});
+for (const q of Object.values(SIDE_Q)) {
+  const inp = $(q.inp);
+  if (q.list) {   // 검색창이 없던 목록 (Git · Run): 일치하는 줄만 남긴다. 목록이 다시 그려져도 유지
+    const list = $(q.list), apply = () => { const w = inp.value.trim().toLowerCase().normalize(); for (const r of list.querySelectorAll(q.rows)) r.style.display = !w || r.textContent.toLowerCase().normalize().includes(w) ? '' : 'none'; };
+    inp.addEventListener('input', apply); new MutationObserver(apply).observe(list, { childList: true });
+    inp.addEventListener('blur', () => { if (!inp.value) inp.hidden = true; });
+  }
+  inp.addEventListener('keydown', (e) => {   // 자기 처리가 있는 입력창(DB·SQL)은 먼저 처리하고 preventDefault 한다
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Enter' && q.item && inp.value) { e.preventDefault(); [...$(q.view).querySelectorAll(q.item)].find((x) => x.offsetParent)?.click(); }
+    else if (e.key === 'Escape') { e.preventDefault(); inp.value = ''; inp.dispatchEvent(new Event('input')); inp.blur(); }
+  });
+}
 // 위키 탭에서 입력칸이 아닌 곳(트리·왼쪽 아이콘·본문 보기)에 글자를 치면 검색 시작
 document.addEventListener('keydown', (e) => {
   if (state.view !== 'wiki' || wks.on || document.body.classList.contains('no-side') || e.defaultPrevented) return;
