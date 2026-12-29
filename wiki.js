@@ -7,6 +7,8 @@ const posix = path.posix;
 
 const WIKI_NAME = /위키|wiki/i;
 const MD = /\.(md|markdown|mdx)(\.enc)?$/i;
+// 페이지는 아니지만 트리에 파일명 그대로 함께 보여 주는 문서 (열기만 한다: 하위 문서를 만들거나 링크를 고치지 않는다)
+const ATTACH = /\.(pdf|png|jpe?g|gif|webp|avif|svg|bmp|tiff?|heic|heif|txt|csv|tsv|json|jsonl|ya?ml|toml|sql|log|docx?|xlsx?|pptx?|hwpx?|odt|ods|odp|rtf|pages|numbers|key)$/i;
 const INDEX_NAMES = ['readme.md', 'index.md'];
 const isIndex = (name) => INDEX_NAMES.includes(name.toLowerCase());
 const fail = (status, message) => Object.assign(new Error(message), { status });
@@ -45,9 +47,9 @@ async function titleOf(abs, parseHeadings) {
   } catch { return null; }
 }
 
-// 위키 폴더 하나 → 페이지 트리. md 가 하나도 없는 폴더(첨부 폴더 등)와 숨은 폴더는 뺀다
+// 위키 폴더 하나 → 페이지 트리. md 도 ATTACH 문서도 없는 폴더와 숨은 파일·폴더는 뺀다
 async function buildTree(root, top, walkAll, parseHeadings) {
-  const files = (await walkAll(root, top)).files.filter((f) => MD.test(f) && !f.slice(top.length).split('/').some((s) => s.startsWith('.')));
+  const files = (await walkAll(root, top)).files.filter((f) => (MD.test(f) || ATTACH.test(f)) && !f.slice(top.length).split('/').some((s) => s.startsWith('.')));
   const dirs = new Map();   // 폴더 → { files: [], subs: Set }
   const dirAt = (d) => dirs.get(d) || dirs.set(d, { files: [], subs: new Set() }).get(d);
   dirAt(top);
@@ -61,7 +63,9 @@ async function buildTree(root, top, walkAll, parseHeadings) {
     const index = INDEX_NAMES.map((n) => here.find((f) => baseOf(f).toLowerCase() === n)).find(Boolean) || null;
     const kids = [
       ...[...subs].map((d) => ({ name: baseOf(d), make: () => page(d) })),
-      ...here.filter((f) => f !== index).map((f) => ({ name: baseOf(f), make: async () => ({ key: f, dir: false, file: f, name: baseOf(f), title: (await title(f)) || stemOf(baseOf(f)), children: [] }) })),
+      ...here.filter((f) => f !== index).map((f) => ({ name: baseOf(f), make: async () => (!MD.test(f)
+        ? { key: f, dir: false, file: f, name: baseOf(f), title: baseOf(f), attach: true, children: [] }
+        : { key: f, dir: false, file: f, name: baseOf(f), title: (await title(f)) || stemOf(baseOf(f)), children: [] }) })),
     ].sort((a, b) => byName(a.name, b.name));
     const name = dir ? baseOf(dir) : path.basename(root);
     return { key: dir, dir: true, file: index, name, title: (await title(index)) || name, children: await Promise.all(kids.map((k) => k.make())) };
@@ -143,8 +147,9 @@ async function toFolder(root, rel, top, walkAll) {
   return { from: rel, to, changed };
 }
 
-// 새 페이지. parent = 페이지 key (폴더 또는 .md), index = 본문 없는 폴더에 README.md 만들기
-async function create({ root, scopes, walkAll, resolveSafe }, { parent, title, index }) {
+// 새 페이지. parent = 페이지 key (폴더 또는 .md), index = 본문 없는 폴더에 README.md 만들기,
+// folder = 새 폴더 (parent 가 파일이면 그 옆에). 빈 폴더는 트리에도 git 에도 남지 않으므로 README.md 를 같이 만든다
+async function create({ root, scopes, walkAll, resolveSafe }, { parent, title, index, folder }) {
   if (typeof parent !== 'string') throw fail(400, 'bad parent');
   const abs = resolveSafe(root, parent), rel = path.relative(root, abs).split(path.sep).join('/');
   const top = wikiRoots(scopes, root).find((r) => r === '' || rel === r || rel.startsWith(r + '/'));
@@ -158,6 +163,12 @@ async function create({ root, scopes, walkAll, resolveSafe }, { parent, title, i
   }
   const t = String(title || '').replace(/\s+/g, ' ').trim();
   if (!t) throw fail(400, '제목이 비어 있습니다');
+  if (folder) {
+    const inDir = st.isDirectory() ? rel : dirOf(rel), name = join(inDir, freeName(path.join(root, inDir), slugOf(t))), to = name + '/README.md';
+    await fsp.mkdir(path.join(root, name));
+    await fsp.writeFile(path.join(root, to), `# ${t}\n\n`, { flag: 'wx' });
+    return { path: to, moved: null };
+  }
   let dir = rel, moved = null;
   if (!st.isDirectory()) {
     if (isIndex(baseOf(rel))) dir = dirOf(rel);
