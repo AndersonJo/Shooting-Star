@@ -60,6 +60,59 @@ const safe = (s) => one(s).replace(/[/\\:*?"<>|#\x00-\x1f]/g, '').replace(/\s+/g
 // 실행한 SQL 과 저장된 쿼리를 맞춰 보는 키: 주석·공백·끝의 ; 를 무시하고 대소문자 무시
 const normSql = (s) => String(s || '').replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ').replace(/[\s;]+$/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 
+// ───────── 폴더: <폴더>/<연결>/[하위/[하위]] ─────────
+function folderPath(p) {   // 저장 폴더 밖·숨은 폴더로 나가는 경로는 거절. all() 이 읽는 깊이(3)까지만
+  const parts = String(p || '').split('/');
+  if (parts.length > 3 || parts.some((x) => !x || x.startsWith('.') || x.includes('\\'))) throw err('폴더 경로가 올바르지 않습니다 (연결 아래 두 단계까지)');
+  return parts.join('/');
+}
+function folders() {
+  const out = [], root = dir();
+  const walk = (rel) => {
+    let ents; try { ents = fs.readdirSync(path.join(root, rel), { withFileTypes: true }); } catch { return; }
+    for (const e of ents) if (e.isDirectory() && !e.name.startsWith('.')) { const r = rel ? rel + '/' + e.name : e.name; out.push(r); if (r.split('/').length < 3) walk(r); }
+  };
+  walk('');
+  return out;
+}
+function moveStats(from, to) {   // 파일 또는 폴더가 옮겨지면 실행 통계도 따라간다
+  const s = { ...stats() }; let n = 0;
+  for (const k of Object.keys(s)) if (k === from || k.startsWith(from + '/')) { s[to + k.slice(from.length)] = s[k]; delete s[k]; n++; }
+  if (n) try { writeJson(STATS, s); statsCache = null; } catch {}
+}
+function relocate(from, to) {
+  const a = path.join(dir(), from), b = path.join(dir(), to);
+  if (from === to) return { from, to };
+  if (fs.existsSync(b) && from.toLowerCase() !== to.toLowerCase()) throw err(`이미 있습니다: ${to}`, 409);
+  fs.mkdirSync(path.dirname(b), { recursive: true }); fs.renameSync(a, b); moveStats(from, to); index.clear();
+  return { from, to };
+}
+function mkFolder({ parent, name }) {
+  const n = safe(name); if (!n) throw err('이름을 적으세요');
+  const p = folderPath(folderPath(parent) + '/' + n), full = path.join(dir(), p);
+  if (fs.existsSync(full)) throw err(`이미 있습니다: ${p}`, 409);
+  fs.mkdirSync(full, { recursive: true }); return { path: p };
+}
+function renameFolder({ path: p, name }) {
+  p = folderPath(p); const n = safe(name);
+  if (!p.includes('/')) throw err('연결 폴더의 이름은 바꿀 수 없습니다');
+  if (!n) throw err('이름을 적으세요');
+  return relocate(p, folderPath(p.slice(0, p.lastIndexOf('/') + 1) + n));
+}
+function removeFolder(p) {
+  p = folderPath(p);
+  if (!p.includes('/')) throw err('연결 폴더는 삭제할 수 없습니다');
+  const full = path.join(dir(), p);
+  if (fs.readdirSync(full).some((x) => x !== '.DS_Store')) throw err('비어 있지 않은 폴더입니다 — 안의 쿼리를 먼저 옮기거나 삭제하세요', 409);
+  fs.rmSync(full, { recursive: true }); return { path: p };
+}
+function move({ path: p, folder }) {
+  const item = all().find((x) => x.path === p); if (!item) throw err('저장된 쿼리가 없습니다', 404);
+  const to = folderPath(folder);
+  if (to.split('/')[0] !== p.split('/')[0]) throw err('다른 연결의 폴더로는 옮길 수 없습니다');
+  return relocate(p, to + '/' + path.basename(p));
+}
+
 // ───────── 목록 (파일 mtime 으로 캐시 — 바뀐 파일만 다시 읽는다) ─────────
 const index = new Map();   // 절대 경로 → { mtimeMs, size, q }
 function all() {
@@ -164,13 +217,19 @@ function writeQ(q) {   // 내용이 바뀔 때만 쓴다 (git 에 쓸데없는 �
 }
 
 // 저장(새로·덮어쓰기·이름 바꾸기). from: 원래 파일(폴더 기준 경로) — 있으면 그 파일을 고친다
-async function save({ name, conn, desc = '', tags = [], sql, columns, from, force = false }) {
+async function save({ name, conn, desc = '', tags = [], sql, columns, from, folder, force = false }) {
   name = one(name); if (!name) throw err('이름을 적으세요');
   sql = String(sql || '').trim().replace(/;\s*$/, ''); if (!sql) throw err('SQL 이 비어 있습니다');
   const c = DB.findConn(conn); conn = c.name;
-  const root = dir(), rel = path.join(safe(conn) || '_', (safe(name) || 'query') + '.sql'), file = path.join(root, rel);
-  const old = from ? all().find((x) => x.path === from) : null;
-  const clash = all().find((x) => x.path !== (old && old.path) && (x.path === rel || (x.name.toLowerCase() === name.toLowerCase() && x.conn.toLowerCase() === conn.toLowerCase())));
+  const root = dir(), top = safe(conn) || '_', base = (safe(name) || 'query') + '.sql';
+  let old = from ? all().find((x) => x.path === from) : null;
+  const named = all().find((x) => x.path !== (old && old.path) && x.name.toLowerCase() === name.toLowerCase() && x.conn.toLowerCase() === conn.toLowerCase());
+  if (!old && named && force) old = named;   // 덮어쓰기: 하위 폴더에 있는 같은 이름은 그 자리에서
+  // 폴더를 안 주면 원래 있던 폴더를 유지한다
+  let into = folder ? folderPath(folder) : old && old.path.includes('/') ? path.dirname(old.path) : top;
+  if (into.split('/')[0] !== top) into = top;
+  const rel = into + '/' + base, file = path.join(root, rel);
+  const clash = named && named !== old ? named : all().find((x) => x.path !== (old && old.path) && x.path === rel);
   if (clash && !force) throw err(`같은 이름의 저장된 쿼리가 있습니다: ${clash.conn}/${clash.name}`, 409, 'EXISTS');
   const sameSql = old && normSql(old.sql) === normSql(sql);
   const q = { name, conn, desc: one(desc), tags: (Array.isArray(tags) ? tags : list(tags)).map(one).filter(Boolean), sql, file, path: rel, tables: [], uses: [], columns: columns?.length ? columns : sameSql ? old.columns : [] };
@@ -283,4 +342,4 @@ async function cli(argv) {
   } catch (e) { console.error(e.message); return 2; }
 }
 
-module.exports = { dir, setDir, all: () => all().map(withStats), search, find, save, remove, check, onRun, contextLines, cli, parse, format, tableRefs, normSql };
+module.exports = { dir, setDir, all: () => all().map(withStats), search, find, save, remove, check, onRun, contextLines, cli, parse, format, tableRefs, normSql, folders, mkFolder, renameFolder, removeFolder, move };

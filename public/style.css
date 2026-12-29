@@ -1122,11 +1122,24 @@ table.dv.nowrap tr.hh td { white-space: pre; }
 .mv-head.sub { border-top: 1px solid var(--bd); font-size: 12px; cursor: pointer; user-select: none; }
 .mv-head.sub span::before { content: '▾ '; color: var(--fg2); }
 .mv-head.sub.folded span::before { content: '▸ '; }
-#dbq-box { flex: none; max-height: 34%; display: flex; flex-direction: column; min-height: 0; }
-#dbq-box[hidden] { display: none; }
+#sql-view { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+#sql-view[hidden] { display: none; }
+#sidebar.sql > header, #sidebar.sql > #favs, #sidebar.sql > #recent, #sidebar.sql > #tree-bar, #sidebar.sql > #tree { display: none; }
 #dbq-q { margin: 6px 8px 4px; background: var(--bg); color: var(--fg); border: 1px solid var(--bd); border-radius: 6px; padding: 4px 9px; font: 12.5px var(--sans); outline: 0; }
 #dbq-q:focus { border-color: var(--accent); }
-#dbq-list { overflow: auto; min-height: 0; padding-bottom: 6px; }
+#dbq-list { flex: 1; overflow: auto; min-height: 0; padding-bottom: 6px; }
+.dbr.sq-dir.drop { background: var(--accent-bg); }
+.dbr .sq-act { visibility: hidden; flex: none; border: 0; background: none; padding: 0 5px; color: var(--fg2); }
+.dbr:hover .sq-act { visibility: visible; }
+.dbr .sq-act:hover { color: var(--fg); }
+.sq-pick { position: fixed; z-index: 80; width: min(520px, 90vw); display: flex; flex-direction: column; background: var(--bg2); border: 1px solid var(--bd); border-radius: 8px; box-shadow: 0 8px 30px rgba(0,0,0,.4); }
+.sq-pick input { margin: 8px; background: var(--bg); color: var(--fg); border: 1px solid var(--bd); border-radius: 6px; padding: 5px 9px; outline: 0; }
+.sq-pick .ls { max-height: 190px; overflow: auto; }
+.sq-pick .it { display: flex; gap: 10px; padding: 3px 12px; cursor: pointer; white-space: nowrap; font-size: 12.5px; }
+.sq-pick .it.sel { background: var(--accent-bg); }
+.sq-pick .it .d { margin-left: auto; color: var(--fg2); font-size: 11px; overflow: hidden; text-overflow: ellipsis; }
+.sq-pick pre { margin: 0; height: 110px; overflow: auto; border-top: 1px solid var(--bd); padding: 6px 12px; font: 12px/1.45 var(--mono); color: var(--fg2); }
+.sq-pick .hn { padding: 4px 12px; border-top: 1px solid var(--bd); font-size: 11px; color: var(--fg2); }
 .dbr.sq-saved .nm { flex: none; max-width: 55%; }
 .dbr.sq-saved.warn .nm::after { content: ' ⚠'; color: var(--err); }
 .dbr.sq-saved mark { background: color-mix(in srgb, var(--accent) 30%, transparent); color: inherit; border-radius: 2px; }

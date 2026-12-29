@@ -1539,11 +1539,19 @@ async function api(req, res, url, root) {
       return send(res, 200, await DB.updateRows(id, schema, table, changes));
     }
     case 'GET /api/db/saved': // 저장된 쿼리 (queries.js): q 가 있으면 검색, 없으면 전부
-      return send(res, 200, { dir: QUERIES.dir(), items: QUERIES.search(url.searchParams.get('q') || '', { conn: url.searchParams.get('conn') || undefined, limit: 100000 }) });
+      return send(res, 200, { dir: QUERIES.dir(), folders: QUERIES.folders(), items: QUERIES.search(url.searchParams.get('q') || '', { conn: url.searchParams.get('conn') || undefined, limit: 100000 }) });
     case 'PUT /api/db/saved':
       return send(res, 200, await QUERIES.save(JSON.parse(await readBody(req))));
     case 'DELETE /api/db/saved':
       return send(res, 200, { removed: QUERIES.remove(url.searchParams.get('path') || '').path });
+    case 'POST /api/db/saved/folder':
+      return send(res, 200, QUERIES.mkFolder(JSON.parse(await readBody(req))));
+    case 'PUT /api/db/saved/folder':
+      return send(res, 200, QUERIES.renameFolder(JSON.parse(await readBody(req))));
+    case 'DELETE /api/db/saved/folder':
+      return send(res, 200, QUERIES.removeFolder(url.searchParams.get('path') || ''));
+    case 'POST /api/db/saved/move':
+      return send(res, 200, QUERIES.move(JSON.parse(await readBody(req))));
     case 'POST /api/db/saved/check':
       return send(res, 200, { changed: await QUERIES.check(JSON.parse(await readBody(req) || '{}')) });
     case 'PUT /api/db/saved/dir':
