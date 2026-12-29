@@ -1699,6 +1699,15 @@ const scopeKeys = (dir) => ['', ...(dir ? ['@dir'] : []), ...(projRels().length 
 const nextScope = (cur, dir, back) => { const k = scopeKeys(dir), i = k.indexOf(cur); return k[(i + (back ? -1 : 1) + k.length) % k.length]; };
 // 위키 탭에서 Shift×2 / Ctrl+Shift+F 를 열면 위키 범위로 시작 (고른 범위로 기억하지는 않는다. Tab 으로 바꿀 수 있음)
 const wikiTabScope = () => (state.view === 'wiki' && liveScopes().find((x) => /위키|wiki/i.test(x.name))?.name) || '';
+// 프로젝트 탭에서는 선택한 프로젝트 범위로 시작 (선택이 없으면 지금 보는 문서의 프로젝트)
+let pjSel = '';
+function projScope(picked) {   // picked: 카드를 눌러 고른 것만
+  if (state.view !== 'projects') return '';
+  const path = state.tabs.find((t) => t.path === state.active)?.path || '';
+  const r = proj.list.find((x) => x.abs === pjSel) || (!picked && proj.list.filter((x) => projRel(x) && path.startsWith(projRel(x) + '/')).sort((a, b) => b.rel.length - a.rel.length)[0]);
+  return r && projRel(r) ? '@proj:' + projRel(r) : '';
+}
+const tabScope = () => wikiTabScope() || projScope();
 // 트리 우클릭 메뉴: 이 폴더를 검색 범위에 추가 / 빼기
 function scopeMenu(rel) {
   const abs = rel ? state.root + '/' + rel : state.root;
@@ -1721,7 +1730,7 @@ const pal = { files: null, fset: new Set(), dset: new Set(), trees: [], at: null
 function openPalette() {
   closePicker(); if ($('#find') && !$('#find').hidden) closeFind();   // 떠 있는 패널은 하나만 (겹치면 뒤의 것이 키를 받는다)
   $('#palette').hidden = false; const inp = $('#pal-input'); inp.value = ''; inp.focus();
-  pal.dir = searchDir(); setPalHeads(pal.withHeads, true); setPalScope(wikiTabScope() || store.get('palScope', store.get('palInDir', false) ? '@dir' : ''));
+  pal.dir = searchDir(); setPalHeads(pal.withHeads, true); setPalScope(tabScope() || store.get('palScope', store.get('palInDir', false) ? '@dir' : ''));
   loadPalFiles();
 }
 // 받아 둔 파일 목록으로 바로 보여 주고, 서버 인덱스가 바뀌었을 때만 뒤에서 다시 받는다 (감시 불가면 항상: /api/files 가 재스캔을 일으킴)
@@ -2823,7 +2832,7 @@ const pickFindScope = (key) => { store.set('ffScope', key); setFindScope(key); }
 function openFind() {
   closePalette(); closePicker();
   buildFind();
-  ff.dir = searchDir(); setFindScope(wikiTabScope() || store.get('ffScope', store.get('ffInDir', false) ? '@dir' : ''), false);
+  ff.dir = searchDir(); setFindScope(tabScope() || store.get('ffScope', store.get('ffInDir', false) ? '@dir' : ''), false);
   const ta = edTa(); let sel = '';
   if (ta && ta.selectionEnd > ta.selectionStart) sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
   else sel = String(getSelection());
@@ -3059,9 +3068,14 @@ function gitRepoView(r, proj = false) {   // proj: 프로젝트 탭의 카드 (�
     el('span', { className: 'gr-sp' }),
     r.ahead || r.behind ? el('span', { className: 'gr-sync', title: `원격보다 ${r.ahead} 앞섬 / ${r.behind} 뒤처짐`, textContent: (r.ahead ? '↑' + r.ahead : '') + (r.behind ? ' ↓' + r.behind : '') }) : '',
     n ? el('span', { className: 'gr-badge', textContent: String(n) }) : '');
-  head.onclick = () => { if (gitUi.expanded.has(key)) gitUi.expanded.delete(key); else gitUi.expanded.add(key); drawRepos(); };
+  head.onclick = () => {   // 프로젝트 탭: 펼쳐진 것을 처음 누르면 선택만, 선택된 것을 다시 누르면 접고 선택도 푼다
+    if (proj && pjSel !== key && gitUi.expanded.has(key)) pjSel = key;
+    else { if (gitUi.expanded.has(key)) gitUi.expanded.delete(key); else gitUi.expanded.add(key); if (proj) pjSel = gitUi.expanded.has(key) ? key : ''; }
+    drawRepos();
+  };
   if (proj) head.oncontextmenu = (e) => { e.preventDefault(); showMenu(e.clientX, e.clientY, projMenu(r)); };
-  const wrap = el('div', { className: 'gr' + (n ? '' : ' clean') }, head);
+  const wrap = el('div', { className: 'gr' + (n ? '' : ' clean') + (proj && pjSel === key ? ' sel' : '') }, head);
+  if (proj) wrap.addEventListener('click', (e) => { if (head.contains(e.target)) return; pjSel = key; for (const x of wrap.parentNode?.children || []) x.classList.toggle('sel', x === wrap); }, true);
   if (!open) return wrap;
   const body = el('div', { className: 'gr-body' }); wrap.append(body);
   const busy = gitUi.busy.has(key), off = gitUi.off.get(key) || new Set(); gitUi.off.set(key, off);
@@ -5184,6 +5198,10 @@ document.addEventListener('keydown', (e) => {
   if (e.target !== document.body && !e.target.closest?.('#activity, ' + (files ? '#sidebar' : q.view))) return;
   if (e.target.closest?.('input, textarea, select, [contenteditable="true"], #tree')) return;   // #tree 는 자기 검색이 있다
   if (files) { $('#tree').focus({ preventScroll: true }); startTreeSearch(e); return; }
+  if (projScope(true)) {   // 프로젝트를 골라 둔 상태: 목록 거르기 대신 그 프로젝트의 파일 검색
+    openPalette(); if (e.key.length === 1) { e.preventDefault(); $('#pal-input').value = e.key; filterPalette(e.key); }
+    return;
+  }
   const inp = $(q.inp); inp.hidden = false; inp.value = ''; inp.focus();
   if (e.key.length === 1) { e.preventDefault(); inp.value = e.key; }   // 한글은 입력창으로 포커스가 옮겨진 뒤 IME 가 이어서 입력한다
   inp.dispatchEvent(new Event('input'));

@@ -1468,3 +1468,4 @@ button.wk-link:hover { background: none; text-decoration: underline; }
 .sv-gap { width: 12px; }
 .sv-info { color: var(--fg2); }
 .sv > .ed { flex: 1; min-height: 0; height: auto; }
+.gr.sel > .gr-head { background: var(--accent-bg); box-shadow: inset 3px 0 0 var(--accent); }
