@@ -347,6 +347,7 @@ const searchDir = () => {
   const doc = !a || isMemo(a) || isExt(a) || isDrop(a) || isGal(a) ? '' : a.startsWith('@wiki/') ? a.slice(6) : a.startsWith('@') ? '' : dirOf(a);
   return state.view === 'wiki' ? doc || dirOfSel() : dirOfSel() || doc;
 };
+const depthOf = (p) => p.split('/').length;
 const treeCmp = (a, b) => {   // 트리에 보이는 순서 (같은 폴더 안에서는 폴더가 먼저)
   const x = a.split('/'), y = b.split('/');
   for (let i = 0; i < Math.min(x.length, y.length); i++) {
@@ -386,7 +387,7 @@ function tsHitsIn(q, scope) {   // scope 폴더 하위 전체에서 이름이 q 
     const b0 = path.lastIndexOf('/') + 1;
     hits.push({ p: path, dir: isDir, pos: m.pos.map((k) => k - b0) });
   }
-  return hits.sort((a, b) => treeCmp(a.p, b.p));
+  return hits.sort((a, b) => depthOf(a.p) - depthOf(b.p) || treeCmp(a.p, b.p));   // 얕은 곳(상위)부터
 }
 function runTreeSearch(q) {
   if (!ts.on) return;
@@ -398,8 +399,7 @@ function runTreeSearch(q) {
   }
   tsScopeLabel(scope, scope !== ts.scope);
   ts.hits = hits; ts.map = new Map(hits.map((h) => [h.p, h]));
-  const first = hits.findIndex((h) => treeCmp(h.p, ts.anchor) >= 0);   // 시작한 위치 이후의 첫 일치부터
-  tsGo(hits.length ? (first < 0 ? 0 : first) : -1);
+  tsGo(hits.length ? 0 : -1);   // 항상 가장 상위의 일치부터
 }
 async function tsGo(i) {
   const n = ts.hits.length, inp = $('#ts-input'), cnt = $('#tsearch .ts-count');
@@ -1990,7 +1990,9 @@ function filterPalette(q, keepSel) {
         const m = matchText(q, h.t); if (m) res.push({ f: h.f, h, m, g: HEAD_G[m.tier] + sink(h.f, []), t: test(h.f), r: rank(h.f) });
       }
     }
-    res = res.sort((a, b) => a.g - b.g || a.t - b.t || a.r - b.r || a.m.tier - b.m.tier || byName(a, b)).slice(0, 80);
+    // 이름이 맞은 것(똑같음·접두·단어 시작)은 한 묶음으로 보고 얕은 곳(상위)부터. 뒤로 보낸 것(10·20)은 그대로 뒤에
+    const grp = (g) => { const sunk = g >= 18 ? 20 : g >= 8.5 ? 10 : 0; return g - sunk < 1 ? sunk : g; };
+    res = res.sort((a, b) => grp(a.g) - grp(b.g) || a.t - b.t || depthOf(a.f) - depthOf(b.f) || a.g - b.g || a.r - b.r || a.m.tier - b.m.tier || byName(a, b)).slice(0, 80);
   } else { // 검색어가 없으면 가까운 파일부터, 남는 자리는 나머지 파일로. 지금 보는 파일은 뺀다 → 열고 바로 Enter 면 직전 파일
     const low = (x) => (x.r >= PAL_HERE && traitsOf(x.f).gen ? 1 : 0);
     const near = [...new Set([...tabs, ...files.filter((f) => rank(f) < PAL_OTHER)])].filter((f) => f !== state.active).map((f) => ({ f, r: rank(f), m: { pos: [] } }))
