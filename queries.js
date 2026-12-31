@@ -9,6 +9,7 @@ const fs = require('fs');
 const path = require('path');
 const os = require('os');
 const DB = require('./db');
+const { normText, queryWords } = require('./public/match.js');
 
 const HOME = os.homedir();
 const DBDIR = path.join(HOME, '.shooting-star', 'db');
@@ -261,11 +262,11 @@ function onRun(c, sql, info) {
 
 // ───────── 검색: 단어마다 어딘가에 있어야 하고(AND), 이름 > 태그 > 설명 > 테이블·컬럼 > SQL 순으로 점수 ─────────
 function search(text, { conn, limit = 30 } = {}) {
-  const ws = String(text || '').toLowerCase().split(/\s+/).filter(Boolean), S = stats();
+  const ws = queryWords(text || ''), S = stats();
   let L = all(); if (conn) L = L.filter((q) => q.conn.toLowerCase() === String(conn).toLowerCase());
   const scored = [];
   for (const q of L) {
-    const F = [[q.name, 8], [q.tags.join(' '), 6], [q.desc, 5], [q.tables.join(' '), 4], [q.uses.join(' '), 3], [q.columns.join(' '), 3], [q.conn, 2], [q.path, 2], [q.sql, 1]].map(([t, w]) => [String(t).toLowerCase(), w]);
+    const F = [[q.name, 8], [q.tags.join(' '), 6], [q.desc, 5], [q.tables.join(' '), 4], [q.uses.join(' '), 3], [q.columns.join(' '), 3], [q.conn, 2], [q.path, 2], [q.sql, 1]].map(([t, w]) => [normText(t), w]);
     let sc = 0, ok = true;
     for (const w of ws) { let best = 0; for (const [t, wt] of F) if (wt > best && t.includes(w)) best = wt; if (!best) { ok = false; break; } sc += best; }
     if (!ok) continue;

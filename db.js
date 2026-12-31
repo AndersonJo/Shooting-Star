@@ -7,6 +7,7 @@ const os = require('os');
 const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { createRequire } = require('module');
+const { queryWords, hasWords } = require('./public/match.js');
 
 const HOME = os.homedir();
 const BASE = path.join(HOME, '.shooting-star');
@@ -337,7 +338,7 @@ function logHistory(c, sql, info) {
 function history({ id, q, limit = 100 } = {}) {
   let rows = []; try { rows = fs.readFileSync(HIST_FILE, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch {}
   if (id) rows = rows.filter((r) => r.connId === id);
-  if (q) { const w = String(q).toLowerCase(); rows = rows.filter((r) => r.sql.toLowerCase().includes(w)); }
+  if (q) { const ws = queryWords(q); rows = rows.filter((r) => hasWords(ws, r.sql)); }
   return rows.reverse().slice(0, Math.min(500, Number(limit) || 100));
 }
 // 저장된 쿼리(queries.js)와 같은 SQL 이면 실행 통계·결과 컬럼을 갱신한다 (UI·CLI·에이전트 어디서 실행해도)

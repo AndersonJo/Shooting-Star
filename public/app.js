@@ -394,9 +394,9 @@ function tsHitsIn(q, scope) {   // scope 폴더 하위 전체에서 이름이 q 
   }
   for (const d of dirs) cand.add(d + '/');
   for (const c of cand) {
-    const isDir = c.endsWith('/'), path = isDir ? c.slice(0, -1) : c, m = matchFile(q, path);
-    if (!m || !NAME_TIERS.has(m.tier)) continue;   // 이름에서 일치한 것만 (경로 일치는 제외)
-    const b0 = path.lastIndexOf('/') + 1;
+    const isDir = c.endsWith('/'), path = isDir ? c.slice(0, -1) : c, m = nameHit(q, path);
+    if (!m) continue;
+    const b0 = path.normalize('NFC').lastIndexOf('/') + 1;
     hits.push({ p: path, dir: isDir, pos: m.pos.map((k) => k - b0) });
   }
   return hits.sort((a, b) => depthOf(a.p) - depthOf(b.p) || treeCmp(a.p, b.p));   // 얕은 곳(상위)부터
@@ -433,7 +433,7 @@ function paintTreeHits() {   // 일치한 글자에 <mark>, 현재 일치 행은
   const cur = ts.hits[ts.idx]?.p;
   for (const r of document.querySelectorAll('#tree .row')) {
     const h = ts.map.get(r.dataset.path); if (!h) continue;
-    const nm = r.querySelector('.nm'), name = r.dataset.path.split('/').pop(), on = new Set(h.pos), f = document.createDocumentFragment(); let run = '', mark = false;
+    const nm = r.querySelector('.nm'), name = r.dataset.path.split('/').pop().normalize('NFC'), on = new Set(h.pos), f = document.createDocumentFragment(); let run = '', mark = false;
     const flush = () => { if (run) f.append(mark ? el('mark', { textContent: run }) : run); run = ''; };
     [...name].forEach((ch, k) => { const m = on.has(k); if (m !== mark) { flush(); mark = m; } run += ch; }); flush();
     nm.replaceChildren(f); r.classList.add('hit'); r.classList.toggle('cur', r.dataset.path === cur);
@@ -1841,109 +1841,6 @@ const pickPalScope = (key) => { store.set('palScope', key); setPalScope(key); $(
 // 파일 이름 중심 검색 (PyCharm 의 Search Everywhere 와 비슷):
 // 이름 접두 > 이름 내 부분일치(단어 경계 우선) > 이름 내 단어 첫 글자 일치 > 이름 내 낱말 순서 일치 > 경로 부분일치 > 폴더를 건너뛴 경로 > 경로 낱말 순서 일치.
 // '/' 를 넣어 치면 폴더 경계부터 이름까지 이어진 경로가 맨 위.
-// 경로 전체에 글자를 흩뿌린 매칭은 제외. 낱말 순서 일치: 'love me' → 'love haha me' (띄어 쓴 낱말들이 순서대로 들어 있으면)
-const rangeOf = (s, n) => Array.from({ length: n }, (_, k) => s + k);
-function matchWords(ql, sl, off = 0) { // 띄어 쓴 낱말들이 이 순서로 (사이에 무엇이 있든) 들어 있으면 일치 위치
-  const ws = ql.split(/\s+/).filter(Boolean); if (ws.length < 2) return null;
-  const pos = []; let p = 0;
-  for (const w of ws) { const k = sl.indexOf(w, p); if (k < 0) return null; pos.push(...rangeOf(off + k, w.length)); p = k + w.length; }
-  return pos;
-}
-// md 제목 일치: 낱말 시작에서 이어 맞음(tier 0) > 낱말 중간에서 이어 맞음(1) > 낱말 순서 일치(2) > 순서와 상관없이 낱말이 다 있음(3)
-function matchText(q, s) {
-  const ql = q.normalize('NFC').toLowerCase().trim(), sl = s.normalize('NFC').toLowerCase(), i = sl.indexOf(ql);
-  if (i >= 0) return { tier: i === 0 || /[\s\p{P}\p{S}]/u.test(sl[i - 1]) ? 0 : 1, pos: rangeOf(i, ql.length) };
-  const pos = matchWords(ql, sl); if (pos) return { tier: 2, pos };
-  const any = matchAnyOrder(ql, s, sl, 0); return any && { tier: 3, pos: any.pos };
-}
-const isSep = (c) => c === '_' || c === '-' || c === ' ' || c === '.';
-const isUp = (c) => c >= 'A' && c <= 'Z', isLowNum = (c) => (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9');
-// 낱말이 시작하는 자리인가: 맨 앞 · 구분자(_ - . 공백) 뒤 · 대문자 시작(UserService 의 S, HTTPServer 의 S)
-const wordAt = (b, k) => k === 0 || isSep(b[k - 1]) || (isUp(b[k]) && (isLowNum(b[k - 1]) || (isUp(b[k - 1]) && k + 1 < b.length && b[k + 1] >= 'a' && b[k + 1] <= 'z')));
-// 구분자 차이를 무시한 일치: 'user_service' · 'user service' → UserService, 'user-service' → user_service (낱말 시작에서만)
-function matchCompact(ql, bl, b) {
-  const cq = ql.replace(/[\s_-]+/g, ''); if (cq.length < 3 || cq === ql) return null;
-  for (let i = 0; i < bl.length; i++) {
-    if (bl[i] !== cq[0] || !wordAt(b, i)) continue;
-    const pos = []; let k = i;
-    while (k < bl.length && pos.length < cq.length) { if (bl[k] === cq[pos.length]) pos.push(k++); else if (isSep(bl[k]) && bl[k] !== '.') k++; else break; }
-    if (pos.length === cq.length) return pos;
-  }
-  return null;
-}
-// 띄어 쓴 낱말들을 순서와 상관없이 (겹치지 않게, 긴 낱말부터, 낱말 시작 자리 우선). 이름에 없는 낱말은 폴더에서 찾되 하나는 이름에 있어야 한다
-function matchAnyOrder(ql, f, fl, b0) {
-  const ws = ql.split(/\s+/).filter(Boolean).sort((x, y) => y.length - x.length); if (ws.length < 2) return null;
-  const used = new Set(); let inName = 0, starts = true;
-  const put = (w, from, to) => {
-    let any = -1;
-    for (let k = fl.indexOf(w, from); k >= 0 && k + w.length <= to; k = fl.indexOf(w, k + 1)) {
-      if (rangeOf(k, w.length).some((x) => used.has(x))) continue;
-      if (k === from || fl[k - 1] === '/' || wordAt(f, k)) { any = -1; rangeOf(k, w.length).forEach((x) => used.add(x)); return true; }
-      if (any < 0) any = k;
-    }
-    if (any < 0) return false;
-    starts = false; rangeOf(any, w.length).forEach((x) => used.add(x)); return true;
-  };
-  for (const w of ws) { if (put(w, b0, fl.length)) inName++; else if (!put(w, 0, b0)) return null; }
-  if (!inName) return null;
-  return { tier: inName < ws.length ? 14 : starts ? 12 : 13, pos: [...used] };
-}
-const NAME_TIERS = new Set([0, 1, 2, 3, 4, 11, 12, 13]);   // 이름 안에서 끝난 일치
-function matchFile(q, f) {
-  const ql = q.toLowerCase(), fl = f.toLowerCase(), b0 = f.lastIndexOf('/') + 1, bl = fl.slice(b0);
-  const range = rangeOf;
-  if (!ql.includes('/')) {
-    const i = bl.indexOf(ql);
-    if (i === 0) return { tier: bl.length === ql.length || bl.lastIndexOf('.') === ql.length ? 11 : 0, pos: range(b0, ql.length) };   // 11: 이름(확장자는 빼도 됨)이 똑같음
-    const b = f.slice(b0);
-    if (i > 0) { // 여러 번 나오면 낱말 시작에 맞은 곳을 고른다
-      for (let k = i; k > 0; k = bl.indexOf(ql, k + 1)) if (wordAt(b, k)) return { tier: 1, pos: range(b0 + k, ql.length) };
-      return { tier: 2, pos: range(b0 + i, ql.length) };
-    }
-    const cp = matchCompact(ql, bl, b); if (cp) return { tier: 12, pos: cp.map((k) => k + b0) };
-    if (ql.length >= 2) { // 단어 시작 글자 약어 매칭: uc → user_content, UC → UserContent (글자를 흩뿌려 맞추지 않음)
-      const pos = []; let p = 0;
-      for (const ch of ql) {
-        let k = p;
-        while (k < b.length && !(bl[k] === ch && ((pos.length && k === pos.at(-1) - b0 + 1) || wordAt(b, k)))) k++;
-        if (k >= b.length) { pos.length = 0; break; }
-        pos.push(b0 + k); p = k + 1;
-      }
-      if (pos.length === ql.length) return { tier: 3, pos };
-    }
-    const any = matchAnyOrder(ql, f, fl, b0); if (any?.tier === 12) return any;
-    const wp = matchWords(ql, bl, b0); if (wp) return { tier: 4, pos: wp };
-    if (any) return any;
-  }
-  if (/[^/]\/[^/]/.test(ql)) { // 폴더 경계에서 시작해 파일 이름까지 이어진 경로: 'b/c.java' → a/b/c.java (끝까지 같으면 7, 이름 앞부분까지면 8)
-    const j = ('/' + fl).lastIndexOf('/' + ql);
-    if (j >= 0 && j + ql.length > b0) return { tier: j + ql.length === fl.length ? 7 : 8, pos: range(j, ql.length) };
-  }
-  const k = fl.indexOf(ql);
-  if (k >= 0) return { tier: 5, pos: range(k, ql.length) };
-  const sp = matchSegs(ql, fl, b0); if (sp) return sp;
-  const wp = matchWords(ql, fl); return wp && { tier: 6, pos: wp };
-}
-// 중간 폴더를 건너뛴 경로: 'a/c.java' → a/b/c.java. 마지막 조각은 이름에, 앞 조각들은 그 위 폴더들에 순서대로 (모두 앞부분 일치면 9, 아니면 10)
-function matchSegs(ql, fl, b0) {
-  const qs = ql.split('/').filter(Boolean), last = qs.at(-1);
-  if (qs.length < 2 || !fl.includes(last, b0)) return null;
-  const segs = []; let off = 0;
-  for (const s of fl.split('/')) { segs.push([s, off]); off += s.length + 1; }
-  const tryAll = (at) => { // 뒤에서부터 가까운 폴더에 맞춘다
-    const pos = []; let i = segs.length - 1;
-    for (let n = qs.length - 1; n >= 0; n--, i--) {
-      let k = -1;
-      for (; i >= 0; i--) { k = at(segs[i][0], qs[n]); if (k >= 0 || n === qs.length - 1) break; }
-      if (k < 0) return null;
-      pos.push(...rangeOf(segs[i][1] + k, qs[n].length));
-    }
-    return pos;
-  };
-  let pos = tryAll((s, w) => (s.startsWith(w) ? 0 : -1)); if (pos) return { tier: 9, pos };
-  pos = tryAll((s, w) => s.indexOf(w)); return pos && { tier: 10, pos };
-}
 // 경로로 친(붙여넣은) 검색어 정리: 앞뒤 공백·따옴표, 맨 앞 ./ ../ /, 끝의 줄 번호(:12, :12:3, #L12), 역슬래시. 경로가 아니면 그대로
 function palPathQuery(q) {
   if (!/[/\\]/.test(q)) return q;
@@ -2439,7 +2336,7 @@ function showSyms(o) {
   symBox.replaceChildren(
     el('div', { className: 'sy-h' }, el('b', { textContent: o.name }), el('span', { textContent: `${o.mode === 'defs' ? '정의' : '쓰인 곳'} ${(o.total || o.items.length).toLocaleString()}개${files > 1 ? ` · ${files}개 파일` : ''} · ${o.where}${o.total ? ` (처음 ${o.items.length.toLocaleString()}개)` : ''}` }), q, wide),
     el('div', { className: 'sy-l' }), el('div', { className: 'sy-p' }));
-  q.oninput = () => { const ws = q.value.toLowerCase().split(/\s+/).filter(Boolean); syms.items = syms.all.filter((x) => { const s = (x.path + ' ' + x.text).toLowerCase(); return ws.every((w) => s.includes(w)); }); syms.sel = 0; drawSyms(); };
+  q.oninput = () => { const ws = queryWords(q.value); syms.items = syms.all.filter((x) => hasWords(ws, x.path, x.text)); syms.sel = 0; drawSyms(); };
   q.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     const k = e.key, go = (d) => { e.preventDefault(); e.stopPropagation(); syms.sel = Math.max(0, Math.min(syms.items.length - 1, syms.sel + d)); pickSym(); };
@@ -3304,7 +3201,7 @@ async function loadProjectPaths() {   // 검색 범위(⭐ 내 프로젝트)와 
 }
 function drawProjects() {
   syncProjTree();
-  const box = $('#proj-list'), q = proj.q.trim().toLowerCase();
+  const box = $('#proj-list'), ws = queryWords(proj.q);
   if (!proj.list.length) {
     const b = el('button', { textContent: '＋ 프로젝트 고르기' }); b.onclick = pickProjects;
     box.replaceChildren(el('div', { className: 'git-empty' }, '담은 프로젝트가 없습니다. 아래 버튼으로 고르거나, 파일 트리에서 우클릭 → 프로젝트에 추가.', el('div', { className: 'pj-empty' }, b)));
@@ -3312,7 +3209,7 @@ function drawProjects() {
   }
   const keep = box.scrollTop, focusId = document.activeElement?.dataset?.repo;
   // 이름 · 브랜치 · 바뀐 파일 이름으로 거른다
-  const shown = proj.list.filter((r) => !q || [r.name, r.rel, r.branch || '', ...r.files.map((f) => f.path)].some((x) => x.toLowerCase().includes(q)));
+  const shown = proj.list.filter((r) => { const own = [r.name, r.rel, r.branch || '']; return hasWords(ws, ...own) || r.files.some((f) => hasWords(ws, ...own, f.path)); });
   box.replaceChildren(...(shown.length ? shown.map((r) => gitRepoView(r, true)) : [el('div', { className: 'git-empty', textContent: '일치하는 프로젝트가 없습니다.' })]));
   box.scrollTop = keep;
   if (focusId) box.querySelector(`textarea[data-repo="${CSS.escape(focusId)}"]`)?.focus();
@@ -3417,8 +3314,8 @@ async function pickProjects() {
     } };
   const tally = () => { count.textContent = `${on.size}개 선택 / ${repos.length}개`; };
   const draw = () => {
-    const q = filter.value.trim().toLowerCase();
-    const shown = repos.filter((r) => !q || (r.name + ' ' + r.rel).toLowerCase().includes(q));
+    const ws = queryWords(filter.value);
+    const shown = repos.filter((r) => hasWords(ws, r.name, r.rel));
     list.replaceChildren(...(shown.length ? shown.map((r) => {
       const cb = el('input', { type: 'checkbox', checked: on.has(r.abs) });
       cb.onchange = () => { if (cb.checked) on.add(r.abs); else on.delete(r.abs); tally(); };
@@ -3721,8 +3618,8 @@ function refChips(refs) { // %D 장식 → 칩 (HEAD, 브랜치, 태그)
 }
 function drawHistList(t) {
   const H = t.h, list = H.list; if (!list) return;
-  const f = !H.q && H.filter.trim().toLowerCase(), st = list.scrollTop;
-  H.vis = f ? H.commits.filter((c) => `${c.subj}\n${c.an}\n${c.ae}\n${c.h}\n${c.refs}\n${c.path || ''}`.toLowerCase().includes(f)) : H.commits;
+  const ws = H.q ? [] : queryWords(H.filter), st = list.scrollTop;
+  H.vis = ws.length ? H.commits.filter((c) => hasWords(ws, `${c.subj}\n${c.an}\n${c.ae}\n${c.h}\n${c.refs}\n${c.path || ''}`)) : H.commits;
   const rows = H.vis.map((c) => {
     const meta = el('div', { className: 'hv-meta' }, el('span', { className: 'hv-sha', textContent: c.s || c.h.slice(0, 7) }), el('span', { className: 'hv-an', textContent: c.an }), el('span', { textContent: ago(c.at) }), ...refChips(c.refs));
     if (t.scope === 'file' && c.path && c.path !== t.rel) meta.append(el('span', { className: 'hv-ren', textContent: (c.st === 'R' ? '↳ ' : '') + c.path, title: '이 커밋에서의 경로 (이름 변경 전)' }));
@@ -4436,19 +4333,23 @@ function dbSearchLoad() {
     api('GET', 'db/names', { id: c.id }).then((r) => { dbUi.names.set(c.id, r.items); dbMeta.names.set(c.id, r.items); }, (e) => dbUi.names.set(c.id, { error: e.message })).then(() => dbUi.q && drawDb());
   }
 }
-function hlName(text, q) {   // 일치 부분을 <mark> 로
-  const i = text.toLowerCase().indexOf(q); if (i < 0) return [text];
-  return [text.slice(0, i), el('mark', { textContent: text.slice(i, i + q.length) }), text.slice(i + q.length)];
+function hlName(text, q) {   // 일치한 낱말들을 <mark> 로
+  const low = text.toLowerCase(), on = new Array(text.length).fill(false), out = [];
+  for (const w of queryWords(q)) for (let i = low.indexOf(w); i >= 0; i = low.indexOf(w, i + 1)) on.fill(true, i, i + w.length);
+  for (let i = 0, j = 1; j <= text.length; j++) if (j === text.length || on[j] !== on[i]) { const part = text.slice(i, j); out.push(on[i] ? el('mark', { textContent: part }) : part); i = j; }
+  return out;
 }
 function drawDbSearch() {
-  const box = $('#db-list'), rows = [], q = dbUi.q.toLowerCase(), MAX = 300;
+  const box = $('#db-list'), rows = [], q = dbUi.q, ws = queryWords(q), MAX = 300;
   let first = null;
   for (const c of dbUi.conns) {
     const ns = dbUi.names.get(c.id), kids = dbUi.kids.get('c:' + c.id), hits = [];
     const schemas = new Set([...(Array.isArray(kids) ? kids.map((x) => x.name) : []), ...(Array.isArray(ns) ? ns.map((x) => x.schema) : [])]);
-    for (const sc of schemas) if (String(sc).toLowerCase().includes(q)) hits.push({ schema: sc });
-    if (Array.isArray(ns)) for (const t of ns) if (t.name.toLowerCase().includes(q) || `${t.schema}.${t.name}`.toLowerCase().includes(q)) hits.push(t);
-    if (!hits.length && Array.isArray(ns) && !c.name.toLowerCase().includes(q)) continue;   // 연결 이름이 맞으면 결과가 없어도 보여 준다
+    // 낱말 하나는 스키마·테이블 이름에 있어야 하고, 나머지는 연결 이름에 있어도 된다 ('lumiel user')
+    const hit = (name) => ws.some((w) => hasWords([w], name)) && hasWords(ws, c.name, name);
+    for (const sc of schemas) if (hit(String(sc))) hits.push({ schema: sc });
+    if (Array.isArray(ns)) for (const t of ns) if (hit(`${t.schema}.${t.name}`)) hits.push(t);
+    if (!hits.length && Array.isArray(ns) && !hasWords(ws, c.name)) continue;   // 연결 이름이 맞으면 결과가 없어도 보여 준다
     const cr = dbRow(0, 'conn', '', KIND_ICON[c.kind], c.name, el('span', { className: 'tg', textContent: Array.isArray(ns) ? `${hits.length.toLocaleString()}개` : '' }));
     cr.oncontextmenu = (e) => dbConnMenu(e, c); cr.ondblclick = () => openSql(c); rows.push(cr);
     if (ns === 'loading') rows.push(dbRow(1, 'msg', '', '', '테이블 목록 불러오는 중… (처음 한 번, 이후 캐시)'));
@@ -4766,7 +4667,7 @@ function drawSaved() {
   $('#dbq-foot').textContent = sqHome(dbq.dir); $('#dbq-foot').title = dbq.dir;
   if (dbq.err) return box.replaceChildren(el('div', { className: 'dbr msg err', textContent: dbq.err }));
   if (dbq.q) {
-    const w = dbq.q.toLowerCase().split(/\s+/)[0];
+    const w = dbq.q;
     return box.replaceChildren(...(dbq.items.length ? dbq.items.map((q) => savedRow(q, 0, w)) : [el('div', { className: 'dbr msg', textContent: '찾은 쿼리가 없습니다' })]));
   }
   const tops = [...new Set([...dbUi.conns.map((c) => sqSafe(c.name)), ...dbq.folders.map((f) => f.split('/')[0]), ...dbq.all.map((q) => (q.path.includes('/') ? q.path.split('/')[0] : ''))])].filter(Boolean).sort((x, y) => x.localeCompare(y, 'ko'));
@@ -5295,8 +5196,9 @@ function drawWiki() {
 // ───────── 위키 트리 이름 검색: 그냥 치면 제목·파일 이름에서 찾는다 (얕은 곳부터). Enter/↓↑ 다음·이전, ⌘/Ctrl+Enter 열기, Esc 닫기 ─────────
 const wks = { on: false, hits: [], idx: -1 };
 function wkRun(q) {
-  q = q.trim().toLowerCase().normalize(); const hits = [];
-  const walk = (n, depth) => { if (depth && q && [n.title, wikiName(n) || n.key.split('/').pop()].some((s) => s.toLowerCase().normalize().includes(q))) hits.push({ n, depth }); n.children.forEach((c) => walk(c, depth + 1)); };
+  q = q.trim(); const hits = [];
+  const match = (n) => matchText(q, n.title) || nameHit(q, n.key) || nameHit(q, n.key.slice(0, n.key.lastIndexOf('/') + 1) + n.title.replaceAll('/', ' '));
+  const walk = (n, depth) => { if (depth && q && match(n)) hits.push({ n, depth }); n.children.forEach((c) => walk(c, depth + 1)); };
   wiki.roots.forEach((n) => walk(n, 0));
   wks.hits = hits.sort((a, b) => a.depth - b.depth).map((h) => h.n);   // 같은 깊이는 트리 순서 그대로
   wkGo(0);
@@ -5344,7 +5246,7 @@ document.addEventListener('keydown', (e) => {
 for (const q of Object.values(SIDE_Q)) {
   const inp = $(q.inp);
   if (q.list) {   // 검색창이 없던 목록 (Git · Run): 일치하는 줄만 남긴다. 목록이 다시 그려져도 유지
-    const list = $(q.list), apply = () => { const w = inp.value.trim().toLowerCase().normalize(); for (const r of list.querySelectorAll(q.rows)) r.style.display = !w || r.textContent.toLowerCase().normalize().includes(w) ? '' : 'none'; };
+    const list = $(q.list), apply = () => { const ws = queryWords(inp.value); for (const r of list.querySelectorAll(q.rows)) r.style.display = hasWords(ws, r.textContent) ? '' : 'none'; };
     inp.addEventListener('input', apply); new MutationObserver(apply).observe(list, { childList: true });
     inp.addEventListener('blur', () => { if (!inp.value) inp.hidden = true; });
   }
@@ -7920,6 +7822,7 @@ async function pkLoad(pasted) {
   let v = cleaned;
   if (v && !/^[/~]/.test(v)) v = state.root + '/' + v;   // 상대 경로 (.claude/skills/x/SKILL.md) 는 워크스페이스 기준
   const slash = v.lastIndexOf('/'); const dir = v.slice(0, slash + 1) || '/'; const part = v.slice(slash + 1).toLowerCase();
+  const partWords = queryWords(part), byPart = (names) => names.filter((n) => hasWords(partWords, n)).sort((a, b) => b.toLowerCase().startsWith(part) - a.toLowerCase().startsWith(part));   // 앞부분이 맞는 것 먼저
   let items = [];
   try {
     const file = pk.mode === 'file';
@@ -7928,14 +7831,14 @@ async function pkLoad(pasted) {
     pk.dir = r.path;
     const base = r.path.replace(/\/$/, '');
     if (file) {
-      const hit = (r.files || []).filter((f) => f.toLowerCase().startsWith(part)).sort((a, b) => (b.toLowerCase() === part) - (a.toLowerCase() === part));   // 경로를 통째로 붙여넣으면 그 파일이 맨 앞
+      const hit = byPart(r.files || []).sort((a, b) => (b.toLowerCase() === part) - (a.toLowerCase() === part));   // 경로를 통째로 붙여넣으면 그 파일이 맨 앞
       for (const f of hit) items.push({ label: '📄 ' + f, act: () => { closePicker(); openExternal(base + '/' + f); } });
       const nImg = (r.files || []).filter((f) => IMG_EXT.has(extOf(f))).length;   // 이미지가 있는 폴더: 갤러리 항목 (경로가 / 로 끝나면 맨 위)
       if (nImg) items[part ? 'push' : 'unshift']({ label: `🖼 이 폴더 이미지 보기 (${nImg}장)  ${state.platform === 'darwin' ? '⌘↵' : 'Ctrl+↵'}`, act: () => { closePicker(); openGallery(r.path); } });
     } else if (pk.mode === 'dir') items.push({ label: '▶ 이 폴더 열기: ' + r.path, openPath: r.path, act: () => go(r.path) });
     else if (!part) items.push({ label: (insideRoot(r.path) ? '📚 이 폴더를 위키로 지정: ' : '📚 위키로 지정하고 작업 폴더로 열기: ') + r.path, act: () => designateWiki(r.path) });
     if (r.parent) items.push({ label: '..', act: () => { $('#pk-input').value = r.parent.replace(/\/?$/, '/'); pkLoad(); } });
-    for (const d of r.dirs) if (d.toLowerCase().startsWith(part))
+    for (const d of byPart(r.dirs))
       items.push({ label: '📁 ' + d, act: () => { $('#pk-input').value = base + '/' + d + '/'; pkLoad(); } });
     if (pk.mode === 'wiki' && part) { // 없는 이름을 치면 새 폴더로 (작업 폴더 안에서만)
       const name = v.slice(slash + 1);

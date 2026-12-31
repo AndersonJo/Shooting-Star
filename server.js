@@ -21,6 +21,7 @@ const QUERIES = require('./queries');
 const WIKI = require('./wiki');
 const SYM = require('./public/symbols.js');
 const isUtf8 = require('buffer').isUtf8 || ((b) => b.equals(Buffer.from(b.toString('utf8'))));   // Node 18.14+
+const { queryWords, hasWords } = require('./public/match.js');
 
 const args = process.argv.slice(2);
 const opt = (name, def) => {
@@ -1829,13 +1830,13 @@ async function api(req, res, url, root) {
       return send(res, 200, indexFiles(ix));
     }
     case 'GET /api/memos': { // 메모 목록 (최근 수정 순). q 가 있으면 제목+본문 검색
-      const q = (url.searchParams.get('q') || '').toLowerCase(), out = [];
+      const ws = queryWords(url.searchParams.get('q') || ''), out = [];
       for (const name of await fsp.readdir(ensureMemoDir())) {
         if (!name.endsWith('.md')) continue;
         const abs = path.join(MEMO_DIR, name);
         let st, text;
         try { st = await fsp.stat(abs); text = (await fsp.readFile(abs, 'utf8')).slice(0, 200000); } catch { continue; }
-        if (q && !(name + '\n' + text).toLowerCase().includes(q)) continue;
+        if (!hasWords(ws, name, text)) continue;
         const lines = text.split('\n').map((l) => l.trim()).filter(Boolean);
         const plain = (t) => t.replace(/^#+\s*/, '').replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\s+/g, ' ').trim();   // 이미지/링크 문법 제외
         out.push({ name, mtime: st.mtimeMs, title: plain(lines[0] || '') || (lines[0] ? '(이미지)' : '제목 없음'), snippet: plain(lines[1] || '').slice(0, 90) });

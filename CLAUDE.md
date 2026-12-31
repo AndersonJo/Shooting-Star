@@ -8,3 +8,7 @@
 
 ## 첨부 위치
 - 새 첨부: `<repo 루트>/.ss/assets/images/YYYYMMDD/`, `<repo 루트>/.ss/assets/files/YYYYMMDD/` (repo 가 아니면 워크스페이스 루트). 문서에는 문서 기준 상대 링크.
+
+## 검색
+- 이름·목록을 찾는 검색은 모두 `public/match.js` 를 쓴다 (파일·페이지 이름: `matchFile`/`nameHit`, 목록 거르기: `queryWords`+`hasWords`). 화면마다 `toLowerCase().includes()` 를 새로 만들지 않는다.
+- 검색 동작을 고칠 때는 한 화면만 고치지 말고 모든 검색 입력칸에서 같은지 확인한다.
