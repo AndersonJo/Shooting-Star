@@ -335,7 +335,7 @@ $('#tree').addEventListener('keydown', (ev) => { // 키보드: ↑↓ 이동, �
   if (ev.metaKey || ev.ctrlKey || ev.altKey || ev.shiftKey) return;
   const rows = [...document.querySelectorAll('#tree .row')]; if (!rows.length) return;
   let i = rows.findIndex((r) => r.dataset.path === state.selected); const row = rows[i], isDir = !!row?.dataset.dir, p = row?.dataset.path;
-  const select = (k) => { const r = rows[Math.max(0, Math.min(rows.length - 1, k))]; state.selected = r.dataset.path; rows.forEach((x) => x.classList.toggle('sel', x === r)); r.scrollIntoView({ block: 'nearest' }); };
+  const select = (k) => { const r = rows[Math.max(0, Math.min(rows.length - 1, k))]; state.selected = r.dataset.path; rows.forEach((x) => x.classList.toggle('sel', x === r)); r.scrollIntoView({ block: 'nearest' }); pickPath(r.dataset.path, !!r.dataset.dir); };
   if (ev.key === 'ArrowDown') { ev.preventDefault(); select(i + 1); }
   else if (ev.key === 'ArrowUp') { ev.preventDefault(); select(i < 0 ? 0 : i - 1); }
   else if (ev.key === 'ArrowRight' && isDir && !state.expanded.has(p)) { ev.preventDefault(); toggleDir(p); }
@@ -399,7 +399,7 @@ function tsHitsIn(q, scope) {   // scope 폴더 하위 전체에서 이름이 q 
     const b0 = path.normalize('NFC').lastIndexOf('/') + 1;
     hits.push({ p: path, dir: isDir, pos: m.pos.map((k) => k - b0) });
   }
-  return hits.sort((a, b) => depthOf(a.p) - depthOf(b.p) || treeCmp(a.p, b.p));   // 얕은 곳(상위)부터
+  return hits.sort((a, b) => a.dir - b.dir || depthOf(a.p) - depthOf(b.p) || treeCmp(a.p, b.p));   // 파일 먼저, 그다음 폴더. 각각 얕은 곳(상위)부터
 }
 function runTreeSearch(q) {
   if (!ts.on) return;
@@ -411,7 +411,7 @@ function runTreeSearch(q) {
   }
   tsScopeLabel(scope, scope !== ts.scope);
   ts.hits = hits; ts.map = new Map(hits.map((h) => [h.p, h]));
-  tsGo(hits.length ? 0 : -1);   // 항상 가장 상위의 일치부터
+  tsGo(hits.length ? 0 : -1);   // 파일 중 가장 상위의 일치부터 (파일이 없으면 폴더)
 }
 async function tsGo(i) {
   const n = ts.hits.length, inp = $('#ts-input'), cnt = $('#tsearch .ts-count');
@@ -421,7 +421,7 @@ async function tsGo(i) {
   cnt.textContent = `${ts.idx + 1}/${n}`;
   let changed = false;
   for (let k = h.p.indexOf('/'); k > 0; k = h.p.indexOf('/', k + 1)) { const d = h.p.slice(0, k); if (!state.expanded.has(d)) { state.expanded.add(d); changed = true; } }   // 가려진 일치는 상위 폴더를 펼쳐 보여 준다
-  state.selected = h.p;
+  state.selected = h.p; pickPath(h.p, h.dir);
   if (changed) { persistTabs(); await renderTree(); } else { document.querySelectorAll('#tree .row').forEach((r) => r.classList.toggle('sel', r.dataset.path === h.p)); paintTreeHits(); }
   [...document.querySelectorAll('#tree .row')].find((r) => r.dataset.path === h.p)?.scrollIntoView({ block: 'nearest' });
 }
@@ -1936,9 +1936,10 @@ function filterPalette(q, keepSel) {
     // '/' 로 친 경로: 끝까지 같음 0 · 이름 앞부분까지 0.5 · 폴더를 건너뜀 0.7 · (경로 부분 6) · 건너뛰고 조각 중간 6.6
     const FILE_G = [0, 0.3, 2, 3, 4, 6, 7, 0, 0.5, 0.7, 6.6, -1, 0.4, 4.3, 4.6], HEAD_G = [1, 3.5, 5, 5.5];
     res = files.map((f) => ({ f, m: match(f) })).filter((x) => x.m).map((x) => ({ ...x, g: FILE_G[x.m.tier] + sink(x.f, x.m.pos), t: test(x.f), r: rank(x.f) }));
-    for (const d of pal.dirs) { // 폴더 이름: 같은 일치 단계의 파일 바로 뒤. 이름이 똑같은 맨 위 폴더(repo 등)는 맨 앞
+    const dirs = [];
+    for (const d of pal.dirs) {
       if (!inScope(d)) continue;
-      const m = match(d); if (m) res.push({ f: d, d: true, m, g: (m.tier === 11 && !d.includes('/') ? -1.1 : Math.max(FILE_G[m.tier], 0) + 0.1) + sink(d + '/', m.pos), t: test(d + '/'), r: rank(d) });
+      const m = match(d); if (m) dirs.push({ f: d, d: true, m, g: FILE_G[m.tier] + sink(d + '/', m.pos), t: test(d + '/'), r: rank(d) });
     }
     if (pal.withHeads && pal.heads && q.trim().length >= 2) { // 한 글자로는 제목이 쏟아지므로 두 글자부터
       for (const h of pal.heads) {
@@ -1948,7 +1949,11 @@ function filterPalette(q, keepSel) {
     }
     // 이름이 맞은 것(똑같음·접두·단어 시작)은 한 묶음으로 보고 얕은 곳(상위)부터. 뒤로 보낸 것(10·20)은 그대로 뒤에
     const grp = (g) => { const sunk = g >= 18 ? 20 : g >= 8.5 ? 10 : 0; return g - sunk < 1 ? sunk : g; };
-    res = res.sort((a, b) => grp(a.g) - grp(b.g) || a.t - b.t || depthOf(a.f) - depthOf(b.f) || a.g - b.g || a.r - b.r || a.m.tier - b.m.tier || byName(a, b)).slice(0, 80);
+    const order = (a, b) => grp(a.g) - grp(b.g) || a.t - b.t || depthOf(a.f) - depthOf(b.f) || a.g - b.g || a.r - b.r || a.m.tier - b.m.tier || byName(a, b);
+    // 파일이 먼저 잡힌다: 이름이 맞은 파일 → 폴더 → 나머지(경로만 맞은 파일·md 제목) → 뒤로 보낸 것. 파일이 아주 많아도 폴더가 목록에서 밀려나지 않게 앞에는 60개까지만
+    const part = (x) => (x.g >= 8.5 ? 3 : x.d ? 1 : !x.h && ![5, 6, 10].includes(x.m.tier) ? 0 : 2), by = [[], [], [], []];
+    for (const x of [...res, ...dirs].sort(order)) by[part(x)].push(x);
+    res = [...by[0].slice(0, 60), ...by[1], ...by[0].slice(60), ...by[2], ...by[3]].slice(0, 80);
   } else { // 검색어가 없으면 가까운 파일부터, 남는 자리는 나머지 파일로. 지금 보는 파일은 뺀다 → 열고 바로 Enter 면 직전 파일
     const low = (x) => (x.r >= PAL_HERE && traitsOf(x.f).gen ? 1 : 0);
     const near = [...new Set([...tabs, ...files.filter((f) => rank(f) < PAL_OTHER)])].filter((f) => f !== state.active).map((f) => ({ f, r: rank(f), m: { pos: [] } }))
@@ -4536,7 +4541,6 @@ async function loadSaved() {
 const savedConn = (q) => dbUi.conns.find((x) => x.name.toLowerCase() === String(q.conn).toLowerCase());
 const sqSafe = (s) => String(s).replace(/\s*\n\s*/g, ' ').trim().replace(/[/\\:*?"<>|#\x00-\x1f]/g, '').replace(/\s+/g, '-').replace(/^\.+/, '').slice(0, 80);   // 서버의 safe() 와 같게
 const sqDir = (p) => p.slice(0, p.lastIndexOf('/'));
-const sqHome = (p) => String(p).replace(/^\/Users\/[^/]+/, '~');
 // 저장된 쿼리를 누르면 실행 없는 편집 탭으로 연다. 탭 하나를 돌려 쓴다
 let lastSql = '';   // 마지막으로 본 SQL 콘솔: '넣기' 의 대상
 const consoleOf = () => tabOf(lastSql) || [...state.tabs].reverse().find((t) => t.kind === 'sql');
@@ -4664,7 +4668,7 @@ function drawSaved() {
   const box = $('#dbq-list'); if (!box || $('#sql-view').hidden) return;
   dbq.closed ||= new Set(store.get('sqlClosed', []));
   $('#dbq-title').textContent = dbq.all.length ? `SQL ${dbq.all.length}` : 'SQL';
-  $('#dbq-foot').textContent = sqHome(dbq.dir); $('#dbq-foot').title = dbq.dir;
+  if (dbq.dir) pathCrumbs($('#dbq-foot'), dbq.dir, { isDir: true });
   if (dbq.err) return box.replaceChildren(el('div', { className: 'dbr msg err', textContent: dbq.err }));
   if (dbq.q) {
     const w = dbq.q;
@@ -5157,6 +5161,7 @@ const wikiTitle = (t) => {
 };
 const wikiTrail = (n) => { const out = []; for (let p = wiki.parent.get(n.key); p; p = wiki.parent.get(p.key)) out.unshift(p); return out; };
 function openWikiNode(n) {
+  pathPick = null;
   if (n.children.length) { wikiOpen().add(n.key); saveWikiOpen(); }
   if (n.file) openFile(n.file); else openWikiDir(n.key);
   drawWiki();
@@ -5193,14 +5198,14 @@ function drawWiki() {
   const scroll = box.scrollTop; box.replaceChildren(...rows); box.scrollTop = scroll;
   paintWikiHits();
 }
-// ───────── 위키 트리 이름 검색: 그냥 치면 제목·파일 이름에서 찾는다 (얕은 곳부터). Enter/↓↑ 다음·이전, ⌘/Ctrl+Enter 열기, Esc 닫기 ─────────
+// ───────── 위키 트리 이름 검색: 그냥 치면 제목·파일 이름에서 찾는다 (문서 먼저, 그다음 폴더. 각각 얕은 곳부터). Enter/↓↑ 다음·이전, ⌘/Ctrl+Enter 열기, Esc 닫기 ─────────
 const wks = { on: false, hits: [], idx: -1 };
 function wkRun(q) {
   q = q.trim(); const hits = [];
   const match = (n) => matchText(q, n.title) || nameHit(q, n.key) || nameHit(q, n.key.slice(0, n.key.lastIndexOf('/') + 1) + n.title.replaceAll('/', ' '));
   const walk = (n, depth) => { if (depth && q && match(n)) hits.push({ n, depth }); n.children.forEach((c) => walk(c, depth + 1)); };
   wiki.roots.forEach((n) => walk(n, 0));
-  wks.hits = hits.sort((a, b) => a.depth - b.depth).map((h) => h.n);   // 같은 깊이는 트리 순서 그대로
+  wks.hits = hits.sort((a, b) => !!a.n.dir - !!b.n.dir || a.depth - b.depth).map((h) => h.n);   // 같은 깊이는 트리 순서 그대로
   wkGo(0);
 }
 function wkGo(i) {
@@ -5208,7 +5213,7 @@ function wkGo(i) {
   inp.classList.toggle('none', !n && !!inp.value.trim());
   wks.idx = n ? (i + n) % n : -1;
   $('#wksearch .ts-count').textContent = n ? `${wks.idx + 1}/${n}` : inp.value.trim() ? '일치 없음' : '';
-  if (n) { wikiTrail(wks.hits[wks.idx]).forEach((p) => wikiOpen().add(p.key)); saveWikiOpen(); }
+  if (n) { const h = wks.hits[wks.idx]; wikiTrail(h).forEach((p) => wikiOpen().add(p.key)); saveWikiOpen(); pickPath(h.file || h.key, !h.file); }
   drawWiki();
   $('#wiki-tree .row.cur')?.scrollIntoView({ block: 'nearest' });
 }
@@ -5405,7 +5410,7 @@ function setView(v, forceShow) {
   if (v === 'git') { $('#proj-list').replaceChildren(); if (gitUi.loaded) drawGit(); loadGit(); }
   if (v === 'run') loadRun();
   if (v === 'db' || v === 'sql') loadDb();
-  if (v === 'memo') { $('#memo-path').textContent = (state.memoDir || '').replace(state.home || '\u0000', '~'); loadMemos(); }
+  if (v === 'memo') { if (state.memoDir) pathCrumbs($('#memo-path'), state.memoDir, { isDir: true }); loadMemos(); }
 }
 document.querySelectorAll('#activity .act').forEach((b) => {
   b.onclick = () => { // 활성 아이콘을 다시 누르면 사이드바 접기/펼치기 (VS Code 와 동일)
@@ -7460,50 +7465,52 @@ async function revealInTree(rel, isDir, stay) {   // stay: 지금 화면의 트�
   const row = [...document.querySelectorAll('#tree .row')].find((r) => r.dataset.path === rel);
   if (row) row.scrollIntoView({ block: 'center' }); else $('#tree').scrollTop = 0;
 }
+// 경로를 조각으로 그린다. 어디에 나오는 경로든 (문서·폴더·위키·메모·diff·히스토리·저장된 쿼리·패널 아래) 이것 하나로 그려서 누르는 동작이 같다:
+// 작업 폴더 안 → 왼쪽 트리에서 펼쳐 선택, 밖의 폴더 → 그 폴더를 워크스페이스로, 밖의 파일 → Finder 에서 보기. onDir: 폴더를 누를 때 따로 할 일 (갤러리)
+function pathCrumbs(box, abs, { isDir = false, onDir, tail = '' } = {}) {
+  const key = [state.root, abs, isDir, tail, onDir ? state.active : ''].join('\n');
+  if (box._pathKey === key && box.firstChild) return;   // 같은 경로면 그대로 둔다: 누르는 사이(입력창 blur → 저장)에 다시 그리면 클릭이 사라진다
+  const inner = el('span', { className: 'pth' }), segs = []; let acc = '';
+  for (const p of abs.split('/').filter(Boolean)) { acc += '/' + p; segs.push({ label: p, abs: acc }); }
+  const hi = state.home ? segs.findIndex((s) => s.abs === state.home) : -1;   // 홈 아래면 홈까지를 ~ 하나로
+  const view = hi >= 0 ? [{ label: '~', abs: state.home }, ...segs.slice(hi + 1)] : [{ label: '/', abs: '/' }, ...segs];
+  const FM = state.platform === 'darwin' ? 'Finder' : '파일 관리자';
+  view.forEach((s, i) => {
+    const file = !isDir && s.abs === abs, isRoot = s.abs === state.root, inside = insideRoot(s.abs);
+    const seg = el('span', { className: 'seg', textContent: s.label, title: file ? (inside ? '트리에서 파일 위치 보기' : FM + '에서 보기')
+      : isRoot ? '프로젝트 루트 (트리 맨 위로)' : inside ? '트리에서 이 폴더 보기' + (onDir && s.abs !== abs ? ' (갤러리도 이동)' : '') : '이 폴더를 워크스페이스로 열기' });
+    seg.onclick = () => {
+      if (file) inside ? revealInTree(s.abs.slice(state.root.length + 1), false) : revealPath('@ext' + s.abs, 'reveal');
+      else if (onDir) onDir(s.abs);
+      else inside ? revealDirInTree(s.abs) : go(s.abs);
+    };
+    inner.append(seg); if (i < view.length - 1 && s.label !== '/') inner.append(el('span', { className: 'sep', textContent: '/' }));
+  });
+  if (tail) inner.append(tail);
+  box.replaceChildren(inner); box._pathKey = key;
+}
+// 탭을 열지 않고 고르기만 한 것(이름 검색·방향키)도 아래에 그 경로를 보여 준다. 다른 탭·화면·항목으로 옮기면 다시 보는 문서의 경로로
+let pathPick = null;
+function pickPath(p, isDir) { pathPick = { p, isDir, active: state.active, view: state.view }; drawPath(cur()); }
 function drawPath(t) {
-  const box = $('#st-path'); box.replaceChildren(); if (!t) return;
-  const inner = el('span', { className: 'pth' }); box.append(inner);
-  if (t.kind === 'sqlview') { inner.textContent = t.q.name; inner.title = '저장된 쿼리'; return; }
-  if (t.kind === 'sql') { inner.textContent = t.connName; inner.title = 'SQL 콘솔'; return; }
-  if (t.kind === 'wikidir') { inner.textContent = t.key || state.root; return; }
-  if (isDrop(t.path)) { const d = dropped.get(t.path); inner.textContent = /^https?:/.test(d?.url || '') ? d.url : t.path.split('/').pop() + '  — 끌어놓은 이미지'; inner.title = '경로를 알 수 없는 이미지 (탭을 닫으면 사라짐)'; return; }
-  if (t.kind === 'gallery') {
-    const segs = [{ label: '/', abs: '/' }]; let acc = '';
-    for (const p of t.dir.split('/').filter(Boolean)) { acc += '/' + p; segs.push({ label: p, abs: acc }); }
-    const hi = state.home ? segs.findIndex((s) => s.abs === state.home) : -1;
-    const view = hi >= 0 ? [{ label: '~', abs: state.home }, ...segs.slice(hi + 1)] : segs;
-    view.forEach((s, i) => {
-      const inside = s.abs === state.root || s.abs.startsWith(state.root + '/');
-      const seg = el('span', { className: 'seg', textContent: s.label, title: inside ? '트리에서 이 폴더 보기' + (s.abs === t.dir ? '' : ' (갤러리도 이동)') : '이 폴더를 워크스페이스로 열어 트리에 보기' });
-      seg.onclick = () => galPathClick(t, s.abs);
-      inner.append(seg); if (i < view.length - 1 && s.label !== '/') inner.append(el('span', { className: 'sep', textContent: '/' }));
-    });
-    return;
-  }
+  const box = $('#st-path'), k = pathPick;
+  if (k && k.active === state.active && k.view === state.view && (k.view === 'wiki' || k.p === state.selected)) return pathCrumbs(box, state.root + (k.p ? '/' + k.p : ''), { isDir: k.isDir });
+  pathPick = null;
+  const plain = (text, title) => { box._pathKey = ''; box.replaceChildren(el('span', { className: 'pth', textContent: text, title: title || '' })); };
+  if (!t) { box._pathKey = ''; box.replaceChildren(); return; }
+  if (t.kind === 'sqlview') return dbq.dir ? pathCrumbs(box, dbq.dir.replace(/\/$/, '') + '/' + t.q.path) : plain(t.q.name, '저장된 쿼리');
+  if (t.kind === 'sql') return plain(t.connName, 'SQL 콘솔');
+  if (t.kind === 'wikidir') return pathCrumbs(box, state.root + (t.key ? '/' + t.key : ''), { isDir: true });
+  if (isDrop(t.path)) { const d = dropped.get(t.path); return plain(/^https?:/.test(d?.url || '') ? d.url : t.path.split('/').pop() + '  — 끌어놓은 이미지', '경로를 알 수 없는 이미지 (탭을 닫으면 사라짐)'); }
+  if (t.kind === 'gallery') return pathCrumbs(box, t.dir, { isDir: true, onDir: (abs) => galPathClick(t, abs) });
   if (t.kind === 'run') {   // 누르면 스크립트를 편집기로 연다
     const label = (t.scriptPath || t.name).replace(state.home || '\u0000', '~');
-    if (!t.scriptPath) { inner.textContent = label; return; }
-    inner.append(Object.assign(el('span', { className: 'seg', textContent: label, title: '스크립트 열기 (편집)' }), { onclick: () => openExternal(t.scriptPath) })); return;
+    if (!t.scriptPath) return plain(label);
+    box._pathKey = ''; box.replaceChildren(el('span', { className: 'pth' }, el('span', { className: 'seg', textContent: label, title: '스크립트 열기 (편집)', onclick: () => openExternal(t.scriptPath) }))); return;
   }
-  if (t.kind === 'history') { inner.textContent = (t.repo.abs + (t.rel ? '/' + t.rel : '')).replace(state.home || '\u0000', '~') + (t.range ? `  ${t.range.a}–${t.range.b}줄` : ''); inner.title = 'Git 히스토리'; return; }
-  if (t.kind === 'diff') { inner.textContent = (t.repo + '/' + t.file).replace(state.home || '\u0000', '~'); inner.title = '변경 내용 (diff)'; return; }
-  if (isMemo(t.path)) { inner.textContent = ((state.memoDir || '') + '/' + t.path.slice(6)).replace(state.home || '\u0000', '~'); inner.title = '메모 파일 위치'; return; }
-  if (isExt(t.path)) { inner.textContent = absOf(t.path).replace(state.home || '\u0000', '~'); inner.title = '워크스페이스 밖의 파일'; return; }
-  const full = state.root + (t.path ? '/' + t.path : ''), segs = []; let acc = '';
-  for (const p of full.split('/').filter(Boolean)) { acc += '/' + p; segs.push({ label: p, abs: acc }); }
-  const hi = state.home ? segs.findIndex((s) => s.abs === state.home) : -1;   // 홈 아래면 홈까지를 ~ 하나로
-  const view = hi >= 0 ? [{ label: '~', abs: state.home }, ...segs.slice(hi + 1)] : segs;
-  if (hi < 0) inner.append(el('span', { className: 'sep', textContent: '/' }));
-  view.forEach((s, i) => {
-    const inside = s.abs.length > state.root.length, isRoot = s.abs === state.root, last = s.abs === full;
-    const seg = el('span', { className: 'seg', textContent: s.label, title: inside ? (last ? '트리에서 파일 위치 보기' : '트리에서 이 폴더 보기') : isRoot ? '프로젝트 루트 (트리 맨 위로)' : '이 폴더를 워크스페이스로 열기' });
-    seg.onclick = () => {
-      if (inside) revealInTree(s.abs.slice(state.root.length + 1), !last);   // 프로젝트 안: 트리에서 펼치고 선택
-      else if (isRoot) { if (document.body.classList.contains('no-side') || ['memo', 'git', 'projects', 'run', 'db', 'sql', 'wiki'].includes(state.view)) setView('files', true); state.selected = ''; renderTree().then(() => { $('#tree').scrollTop = 0; }); }
-      else go(s.abs);   // 프로젝트 루트보다 위: 그 폴더를 워크스페이스로 연다
-    };
-    inner.append(seg); if (i < view.length - 1) inner.append(el('span', { className: 'sep', textContent: '/' }));
-  });
+  if (t.kind === 'history') return pathCrumbs(box, t.repo.abs + (t.rel ? '/' + t.rel : ''), { isDir: !t.rel || t.scope === 'dir', tail: t.range ? `  ${t.range.a}–${t.range.b}줄` : '' });
+  if (t.kind === 'diff') return pathCrumbs(box, t.repo + '/' + t.file);
+  pathCrumbs(box, absOf(t.path));
 }
 
 // ───────── 폴더 열기 (⌘⇧O) / 파일 열기 (⌘O) ─────────
