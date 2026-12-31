@@ -246,11 +246,19 @@ function treeRow(p, e, depth, open, gm) {
     e.dir ? el('span', { className: 'ico dir' }) : el('span', { className: 'ico k-' + kindOf(e.name), textContent: iconOf(e.name) }),
     el('span', { className: 'nm', textContent: e.name }));
   row.style.paddingLeft = 6 + depth * 14 + 'px';
-  row.dataset.path = p; row.dataset.dir = e.dir ? '1' : '';
+  row.dataset.path = p; row.dataset.dir = e.dir ? '1' : ''; dragOut(row, p);
   if (gm) row.dataset.g = e.dir ? '●' : gm === 'A' ? 'N' : gm;
   row.title = p + (gm ? (e.dir ? '\n(안에 git 변경 있음)' : gm === 'A' ? '\ngit: 새 파일' : gm === 'U' ? '\ngit: 충돌' : '\ngit: 수정됨') : '');
   return row;
 }
+// 끌어서 내보내기 (macOS 앱): 파일을 나타내는 줄·탭을 끌면 실제 파일로 나간다 → 웹 업로드 칸·Slack·Finder 등 (Finder 에서 끄는 것과 같음).
+// 누르는 순간 경로를 셸에 알려 두면 끌기는 셸이 시작한다 (셸이 없는 파일은 거른다). 갤러리 이미지는 여러 장을 함께 끌 수 있어 따로 한다.
+const dragOut = (row, p) => { row._drag = p; return row; };
+document.addEventListener('mousedown', (e) => {
+  const arm = window.webkit?.messageHandlers?.dragArm;
+  if (!arm || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.target.closest('button, input, .arrow, .x')) return;
+  for (let n = e.target; n && n !== document; n = n.parentNode) if (n._drag) { arm.postMessage([absOf(n._drag)]); return; }
+}, true);
 async function renderTree() {
   drawRecent();   // 최신 문서의 '열린 문서' 표시도 함께
   const seq = ++treeSeq;   // 연달아 호출되면 마지막 호출의 결과만 화면에 반영한다
@@ -756,6 +764,7 @@ function renderTabs() {
     const tab = el('div', { className: 'tab' + (t.path === state.active ? ' active' : '') + (dirty(t) ? ' dirty' : '') + (t.conflict ? ' conflict' : '') + (t.missing ? ' missing' : '') + (t.preview ? ' preview' : ''), title: (t.kind === 'gallery' ? `이미지: ${t.dir}` + (t.preview ? '\n트리에서 연 미리보기 탭 — 트리에서 다른 폴더를 누르면 이 탭에서 바뀝니다' : '') : t.kind === 'diff' ? `${t.repoName}: ${t.file} — 변경 내용` : t.kind === 'history' ? histTitle(t) : t.kind === 'run' ? `Run: ${t.name}` : t.kind === 'sql' ? `SQL: ${t.connName}` : t.kind === 'sqlview' ? `저장된 쿼리: ${t.q.path}` : t.kind === 'wikidir' ? t.key || state.root : t.path) + (t.conflict ? '  — 외부에서도 수정됨' : '') + (t.missing ? '  — 삭제/이동됨' : '') },
       el('span', { textContent: t.kind === 'gallery' ? '🖼 ' + (t.dir.split('/').pop() || '/') : isMemo(t.path) ? (memoTitle(t.content) || '새 메모') : t.kind === 'diff' ? t.file.split('/').slice(state.tabs.some((o) => o !== t && o.kind === 'diff' && o.file.split('/').pop() === t.file.split('/').pop()) ? -2 : -1).join('/') + ' (diff)' : t.kind === 'history' ? histLabel(t) : t.kind === 'run' ? '▶ ' + t.name : t.kind === 'sql' ? '🗄 ' + t.connName + (t.n > 1 ? ' #' + t.n : '') : t.kind === 'sqlview' ? '★ ' + t.q.name : wikiTitle(t) || t.path.split('/').pop() }), x);
     tab.onclick = () => { flushAll(); state.active = t.path; state.selected = t.kind === 'gallery' ? '' : t.path; persistTabs(); renderAll(); };
+    if (!isDrop(t.path) && !['diff', 'history', 'run', 'sql', 'sqlview', 'wikidir'].includes(t.kind)) dragOut(tab, t.path);   // 파일이 아닌 탭은 뺀다
     tab.onauxclick = (e) => e.button === 1 && closeTab(t.path);
     tab.oncontextmenu = (e) => { // 탭 우클릭: 닫기 / 다른 탭 모두 닫기 / 오른쪽 탭 모두 닫기 / 모두 닫기
       e.preventDefault();
@@ -2103,7 +2112,7 @@ function drawPalette() {
         el('span', { className: 'pn' }, part(f.slice(b0), b0), pal.at ? el('span', { className: 'pal-ln', textContent: ':' + pal.at.line }) : ''),
         el('span', { className: 'pd' }, part(f.slice(0, Math.max(b0 - 1, 0)), 0)));
     li.onclick = () => palOpen(pal.items[i]);
-    return li;
+    return dragOut(li, path);
   }));
   $('#pal-list .sel')?.scrollIntoView({ block: 'nearest' });
 }
@@ -2937,11 +2946,11 @@ function renderFind(r, ms) {
   ff.items = []; ff.sel = -1; const list = $('#ff-list'); const frag = document.createDocumentFragment();
   for (const file of r.results) {
     const b0 = file.path.lastIndexOf('/') + 1, kind = kindOf(file.path);
-    frag.append(el('div', { className: 'ff-file' },
+    frag.append(dragOut(el('div', { className: 'ff-file' },
       el('span', { className: 'ico k-' + kind, textContent: ICON[kind] }),
       el('span', { className: 'pn', textContent: file.path.slice(b0) }),
       el('span', { className: 'pd', textContent: file.path.slice(0, Math.max(b0 - 1, 0)) }),
-      el('span', { className: 'cnt', textContent: file.matches.length })));
+      el('span', { className: 'cnt', textContent: file.matches.length })), file.path));
     for (const h of file.matches) {
       if (!h.ranges.length) continue;
       const idx = ff.items.push({ path: file.path, line: h.line, col: h.ranges[0][0] + (h.off || 0), len: h.ranges[0][1] - h.ranges[0][0] }) - 1;
@@ -5270,7 +5279,7 @@ function drawWiki() {
     arrow.onclick = (e) => { e.stopPropagation(); if (!n.children.length) return openWikiNode(n); wikiOpen().has(n.key) ? wikiOpen().delete(n.key) : wikiOpen().add(n.key); saveWikiOpen(); drawWiki(); };
     add.onclick = (e) => { e.stopPropagation(); wikiNewPage(n.key); };
     row.onclick = () => openWikiNode(n);
-    row.dataset.key = n.key;
+    row.dataset.key = n.key; dragOut(row, n.file || n.key);   // 문서는 원본 파일(.md 등), 대문 문서가 없는 폴더는 폴더
     row.oncontextmenu = (e) => { e.preventDefault(); wikiMenu(e, n, depth); };
     rows.push(row);
     if (open) n.children.forEach((c) => walk(c, depth + 1));
@@ -7852,7 +7861,7 @@ function drawRecent() {
       el('span', { className: 'rt', textContent: ago(d.mtime / 1000) }));
     row.onclick = () => openFile(d.path);
     row.oncontextmenu = (e) => { e.preventDefault(); revealInTree(d.path, false); };
-    return row;
+    return dragOut(row, d.path);
   }));
 }
 $('#btn-fav').onclick = () => toggleFavDir(state.root);
